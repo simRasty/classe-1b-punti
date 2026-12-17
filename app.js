@@ -1480,6 +1480,7 @@ const ICONS = {
   gestione: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
   richieste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>',
   profilo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-5.5 7.5-5.5s6.7 1.7 7.5 5.5"/></svg>',
+  tutorial: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
 
@@ -1498,6 +1499,9 @@ let actionTargetId = "";
 let seenNotificationIds = null;
 let lastMeId = null;
 let seedingRulesFor = "";
+let tutorialState = null;
+let tutorialKeyHandler = null;
+const tutorialSeenMemory = new Set();
 
 function avatarHtml(user, sizeClass, showOnline) {
   const online = user && user.lastSeen && (Date.now() - user.lastSeen < ONLINE_WINDOW_MS);
@@ -1675,6 +1679,7 @@ function render() {
     setTimeout(() => store.markNotificationsRead(), 600);
   }
   maybeSeedDefaultRules();
+  syncTutorialWithState();
 }
 function availableViews() {
   if (S.me.role === "teacher") {
@@ -1712,7 +1717,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=9" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=10" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1799,7 +1804,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=9" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=10" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1948,11 +1953,18 @@ function altroView() {
     '<span class="m-desc">' + desc + "</span></span>" +
     (badge ? '<span class="m-badge">' + badge + "</span>" : "") +
     '<span class="chev" aria-hidden="true">›</span></button>';
+  const tutorialRow =
+    '<button type="button" class="menu-row" data-action="open-tutorial">' +
+    '<span class="m-icon c-tutorial">' + ICONS.tutorial + "</span>" +
+    '<span class="m-main"><span class="m-title">Rivedi il tutorial</span>' +
+    '<span class="m-desc">Una breve guida per capire come funziona l\'app.</span></span>' +
+    '<span class="chev" aria-hidden="true">›</span></button>';
   let html = screenHead("altro", "Altro", "Le altre sezioni, in breve.");
   if (S.me.role === "teacher") {
     html += '<div class="menu-list">' +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti") +
+      tutorialRow +
       "</div>";
   } else {
     html += '<div class="menu-list">' +
@@ -1967,6 +1979,7 @@ function altroView() {
         ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
             (pending.registrations + pending.actions) || "")
         : "") +
+      tutorialRow +
       "</div>";
   }
   html += '<p class="credit">Ideata e creata da Simone Rusticali</p>';
@@ -2408,6 +2421,267 @@ function profiloView() {
       '<div class="actions-row"><button type="button" class="danger" data-action="delete-own-account">Elimina il mio account</button></div></section>') +
     '<p class="credit">Ideata e creata da Simone Rusticali</p>';
 }
+/* ---------------- Tutorial primo ingresso ---------------- */
+function tutorialKey(userId) {
+  return "classe1b_tutorial_seen_" + String(userId || "");
+}
+function tutorialStorage() {
+  try { return typeof localStorage !== "undefined" ? localStorage : null; }
+  catch (e) { return null; }
+}
+function tutorialSeenFor(user, storage) {
+  if (!user || !user.id) return true;
+  if (tutorialSeenMemory.has(user.id)) return true;
+  const box = storage || tutorialStorage();
+  if (!box) return false;
+  try { return box.getItem(tutorialKey(user.id)) === "1"; }
+  catch (e) { return false; }
+}
+function markTutorialSeenFor(user, storage) {
+  if (!user || !user.id) return;
+  tutorialSeenMemory.add(user.id);
+  const box = storage || tutorialStorage();
+  if (!box) return;
+  try { box.setItem(tutorialKey(user.id), "1"); } catch (e) {}
+}
+function tutMockHome() {
+  return '<div class="tut-mock tut-mock-home" aria-hidden="true">' +
+    '<div class="tut-phone-top"><span class="tut-brand">Classe 1B</span>' +
+    '<span class="tut-avatar">Io</span></div>' +
+    '<div class="tut-home-points"><span class="tut-count" data-tut-count="12">0</span>' +
+    '<span class="tut-home-label">i tuoi punti</span></div>' +
+    '<div class="tut-home-meta"><span class="tut-pill">3° in classe</span>' +
+    '<span class="tut-pill soft">Gruppo Blu</span></div>' +
+    '<div class="tut-progress"><span style="--w:72%"></span></div></div>';
+}
+function tutMockAction() {
+  return '<div class="tut-mock" aria-hidden="true">' +
+    '<div class="tut-person tut-step"><span class="tut-avatar">MR</span>' +
+    '<span class="tut-person-main"><strong>Marco R.</strong><small>Compagno di classe</small></span>' +
+    '<span class="tut-action-btn">+ Azione</span></div>' +
+    '<div class="tut-rule tut-step"><span>Aiutare un compagno in un esercizio</span>' +
+    '<span class="points-pill">+2</span></div>' +
+    '<div class="tut-rule tut-step muted-rule"><span>Disturbare la lezione</span>' +
+    '<span class="points-pill negative">-2</span></div></div>';
+}
+function tutMockApproval() {
+  return '<div class="tut-mock" aria-hidden="true">' +
+    '<div class="tut-approval tut-step">' +
+    '<span class="tut-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.6L16 9.5"/></svg></span>' +
+    '<span class="tut-person-main"><strong>Azione approvata</strong>' +
+    '<small>Aiutare un compagno · +2 punti</small></span></div>' +
+    '<div class="tut-warning tut-step">Possibile doppione: controlla prima di approvare.</div></div>';
+}
+function tutMockRanking() {
+  const row = (rank, name, points, width, delay) =>
+    '<div class="tut-rank tut-step" style="--d:' + delay + 'ms">' +
+    '<span class="tut-rank-num">' + rank + '</span>' +
+    '<span class="tut-rank-main"><span class="tut-rank-line"><strong>' + name + '</strong>' +
+    '<span>' + points + ' punti</span></span>' +
+    '<span class="tut-bar"><span style="--w:' + width + '%"></span></span></span></div>';
+  return '<div class="tut-mock" aria-hidden="true">' +
+    row(1, "Gruppo Blu", 48, 92, 60) +
+    row(2, "Gruppo Verde", 41, 76, 170) +
+    row(3, "Gruppo Arancio", 35, 62, 280) + "</div>";
+}
+function tutMockMenu(items) {
+  return '<div class="tut-mock tut-mock-menu" aria-hidden="true">' +
+    '<div class="tut-phone-top"><span class="tut-brand">Altro</span>' +
+    '<span class="tut-avatar tut-avatar-pulse">Io</span></div>' +
+    items.map((item, i) =>
+      '<div class="tut-menu-row tut-step" style="--d:' + (i * 90) + 'ms">' +
+      '<span class="tut-dot tut-dot-' + item[1] + '"></span><span>' + item[0] + "</span>" +
+      '<span class="tut-menu-chev">›</span></div>').join("") + "</div>";
+}
+function tutMockRules() {
+  return '<div class="tut-mock" aria-hidden="true">' +
+    '<div class="tut-rule tut-step"><span>Aiutare un compagno in un esercizio</span>' +
+    '<span class="points-pill">+2</span></div>' +
+    '<div class="tut-rule tut-step"><span>Partecipare bene alla lezione</span>' +
+    '<span class="points-pill">+1</span></div>' +
+    '<div class="tut-rule tut-step muted-rule"><span>Disturbare la lezione</span>' +
+    '<span class="points-pill negative">-2</span></div></div>';
+}
+function tutMockQueue() {
+  return '<div class="tut-mock" aria-hidden="true">' +
+    '<div class="tut-queue-row tut-step"><span class="tut-avatar">GC</span>' +
+    '<span class="tut-person-main"><strong>Giulia C.</strong><small>Nuova registrazione</small></span>' +
+    '<span class="tut-mini-btn">Approva</span></div>' +
+    '<div class="tut-queue-row tut-step"><span class="tut-avatar">MR</span>' +
+    '<span class="tut-person-main"><strong>Marco R.</strong><small>Azione da approvare · +2</small></span>' +
+    '<span class="tut-mini-btn">Approva</span></div>' +
+    '<div class="tut-warning tut-step">Le tue segnalazioni le approva un altro rappresentante.</div></div>';
+}
+function tutorialSlidesFor(user) {
+  const first = user && user.firstName ? String(user.firstName) : "";
+  if (user && user.role === "teacher") {
+    return [
+      { tone: "amber", title: "Benvenuto in Classe 1B",
+        text: "In Classifica segue i punti dei compagni e dei gruppi. I punti di un gruppo sono la somma dei punti dei suoi membri.",
+        mock: tutMockRanking() },
+      { tone: "violet", title: "Le regole, in lettura",
+        text: "In Regole vede cosa vale punti positivi e cosa punti negativi. I punti contano solo dopo l'approvazione di un rappresentante di classe.",
+        mock: tutMockRules() },
+      { tone: "cyan", title: "Domande e richieste",
+        text: "Da Altro può inviare una domanda, una richiesta o segnalare un problema con l'app a Simone e ai rappresentanti.",
+        mock: tutMockMenu([["Domande e richieste", "cyan"], ["Rivedi il tutorial", "slate"]]) },
+      { tone: "blue", title: "Il suo account",
+        text: "Tocca la sua foto in alto a destra per aprire il suo account. Da Altro può anche rivedere questo tutorial quando vuole.",
+        mock: tutMockMenu([["Classifica", "amber"], ["Regole", "violet"], ["Altro", "slate"]]) }
+    ];
+  }
+  const slides = [
+    { tone: "blue", title: "Benvenuto in Classe 1B" + (first ? ", " + first : ""),
+      text: "Qui vedi i tuoi punti e la tua posizione in classe. I punti salgono o scendono solo con azioni approvate.",
+      mock: tutMockHome() },
+    { tone: "teal", title: "Aggiungi un'azione",
+      text: "Da Persone tocca + Azione a fianco di un compagno, oppure a fianco di te stesso, e scegli la regola giusta.",
+      mock: tutMockAction() },
+    { tone: "amber", title: "Prima l'approvazione",
+      text: "Un rappresentante di classe approva prima che i punti contino. Se la stessa cosa viene segnalata due volte, l'app avvisa del possibile doppione.",
+      mock: tutMockApproval() },
+    { tone: "violet", title: "Classifica e gruppi",
+      text: "In Classifica vedi compagni e gruppi. I punti del gruppo sono la somma dei punti di tutti i suoi membri.",
+      mock: tutMockRanking() }
+  ];
+  if (isRepUser(user)) {
+    slides.push({ tone: "slate", title: "Il tuo compito da rappresentante",
+      text: "Approvi registrazioni e azioni da Cose da approvare e rispondi in Domande e richieste. Non puoi approvare le tue segnalazioni: lo fa un altro rappresentante. Tocca la tua foto in alto a destra per il tuo account.",
+      mock: tutMockQueue() });
+  } else {
+    slides.push({ tone: "cyan", title: "Tutto il resto è in Altro",
+      text: "In Altro trovi Regole, Gruppi, Cronologia, Notifiche e Domande e richieste per problemi o idee. Tocca la tua foto in alto a destra per il tuo account.",
+      mock: tutMockMenu([["Regole", "violet"], ["Gruppi", "pink"], ["Cronologia", "indigo"],
+        ["Notifiche", "rose"], ["Domande e richieste", "cyan"]]) });
+  }
+  return slides;
+}
+function tutorialReducedMotion() {
+  try {
+    return typeof window !== "undefined" && window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch (e) { return false; }
+}
+function animateTutorialCounter(root) {
+  const el = root.querySelector("[data-tut-count]");
+  if (!el) return;
+  const target = Number(el.dataset.tutCount || 0);
+  if (tutorialReducedMotion() || typeof requestAnimationFrame === "undefined") {
+    el.textContent = String(target);
+    return;
+  }
+  const start = performance.now();
+  const duration = 850;
+  const tick = (now) => {
+    if (!tutorialState || !el.isConnected) return;
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = String(Math.round(target * eased));
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function renderTutorial() {
+  if (!tutorialState) return;
+  const root = document.getElementById("modal-root");
+  if (!root) return;
+  const slides = tutorialState.slides;
+  const index = tutorialState.index;
+  const slide = slides[index];
+  const last = index === slides.length - 1;
+  const directionClass = tutorialState.direction < 0 ? "tut-from-left" : "tut-from-right";
+  root.innerHTML =
+    '<div class="tutorial-overlay" data-tutorial-overlay>' +
+    '<section class="tutorial-card tut-' + slide.tone + '" role="dialog" aria-modal="true" ' +
+    'aria-label="Tutorial Classe 1B, passo ' + (index + 1) + " di " + slides.length + '">' +
+    '<button type="button" class="tutorial-close" data-tutorial="skip" aria-label="Chiudi il tutorial">×</button>' +
+    '<div class="tutorial-slide ' + directionClass + '" key="' + index + '">' +
+    '<p class="tutorial-kicker">Tutorial · ' + (index + 1) + " di " + slides.length + "</p>" +
+    slide.mock +
+    "<h2>" + esc(slide.title) + "</h2><p class=\"tutorial-text\">" + esc(slide.text) + "</p>" +
+    "</div>" +
+    '<div class="tutorial-dots" aria-hidden="true">' +
+    slides.map((_, i) => '<span class="' + (i === index ? "active" : "") + '"></span>').join("") +
+    "</div>" +
+    '<div class="tutorial-actions">' +
+    '<button type="button" class="ghost" data-tutorial="skip">Salta</button>' +
+    '<button type="button" class="secondary" data-tutorial="back"' +
+    (index === 0 ? " disabled" : "") + ">Indietro</button>" +
+    '<button type="button" data-tutorial="next">' + (last ? "Inizia" : "Avanti") + "</button>" +
+    "</div></section></div>";
+  const overlay = root.firstElementChild;
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) { closeTutorial(true); return; }
+    const btn = event.target.closest("[data-tutorial]");
+    if (!btn || btn.disabled) return;
+    const move = btn.dataset.tutorial;
+    if (move === "skip") closeTutorial(true);
+    else if (move === "back" && tutorialState.index > 0) {
+      tutorialState.index -= 1;
+      tutorialState.direction = -1;
+      renderTutorial();
+    } else if (move === "next") {
+      if (tutorialState.index >= tutorialState.slides.length - 1) closeTutorial(true);
+      else {
+        tutorialState.index += 1;
+        tutorialState.direction = 1;
+        renderTutorial();
+      }
+    }
+  });
+  document.body.classList.add("tutorial-open");
+  animateTutorialCounter(root);
+  const next = root.querySelector('[data-tutorial="next"]');
+  if (next) next.focus({ preventScroll: true });
+}
+function openTutorial(force) {
+  if (!S || !S.me || S.me.status !== "approved") return false;
+  if (tutorialState && tutorialState.userId === S.me.id) return true;
+  if (!force && tutorialSeenFor(S.me)) return false;
+  const root = document.getElementById("modal-root");
+  if (!root || (root.innerHTML && !tutorialState)) return false;
+  tutorialState = {
+    userId: S.me.id,
+    slides: tutorialSlidesFor(S.me),
+    index: 0,
+    direction: 1
+  };
+  if (!tutorialKeyHandler) {
+    tutorialKeyHandler = (event) => {
+      if (!tutorialState) return;
+      if (event.key === "Escape") closeTutorial(true);
+      else if (event.key === "ArrowRight") {
+        const next = document.querySelector('[data-tutorial="next"]');
+        if (next) next.click();
+      } else if (event.key === "ArrowLeft" && tutorialState.index > 0) {
+        tutorialState.index -= 1;
+        tutorialState.direction = -1;
+        renderTutorial();
+      }
+    };
+    document.addEventListener("keydown", tutorialKeyHandler);
+  }
+  renderTutorial();
+  return true;
+}
+function closeTutorial(markSeen) {
+  if (!tutorialState) return;
+  const userId = tutorialState.userId;
+  tutorialState = null;
+  if (markSeen) markTutorialSeenFor({ id: userId });
+  const root = document.getElementById("modal-root");
+  if (root) root.innerHTML = "";
+  document.body.classList.remove("tutorial-open");
+}
+function syncTutorialWithState() {
+  if (!S || !S.me || S.me.status !== "approved") {
+    if (tutorialState) closeTutorial(false);
+    return;
+  }
+  if (tutorialState && tutorialState.userId !== S.me.id) closeTutorial(false);
+  if (!tutorialState) openTutorial(false);
+}
+
 function confirmDialog({ title, message, confirmLabel, danger }) {
   return new Promise((resolve) => {
     const root = document.getElementById("modal-root");
@@ -2597,6 +2871,9 @@ function bindEvents() {
         currentView = "aggiungi-azione";
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "open-tutorial") {
+        openTutorial(true);
       }
       else if (action === "seed-rules") {
         seedingRulesFor = "";
@@ -2930,6 +3207,8 @@ if (typeof module !== "undefined" && module.exports) {
     REQUEST_TYPES, REQUEST_STATUSES, REQUEST_TEXT_MAX,
     cleanRequestText, validateRequestInput, sortRequests,
     visibleRequestsFor, pendingRequestCount,
+    tutorialKey, tutorialSeenFor, markTutorialSeenFor, tutorialSlidesFor,
+    openTutorial, closeTutorial, syncTutorialWithState,
     LocalStore, FirebaseStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }

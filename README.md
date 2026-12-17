@@ -58,6 +58,11 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   possono rispondere, segnarle lette, chiuderle, riaprirle o eliminare
   lo spam con conferma. Una nuova richiesta notifica i rappresentanti e
   una risposta notifica chi l'ha inviata.
+- Al primo ingresso con account approvato compare un breve tutorial
+  (5 schermate per studenti e rappresentanti, 4 per il professore) con
+  esempi animati di punti, + Azione, approvazioni, classifica e sezioni
+  in Altro. Si può saltare, si vede una sola volta per account su quel
+  dispositivo e si può rivedere da **Altro > Rivedi il tutorial**.
 - Le azioni importanti (uscire, rifiutare, silenziare, nominare o togliere
   un rappresentante, eliminare) chiedono sempre conferma.
 - Ogni sezione ha un colore proprio e la voce attiva in basso è evidente,
