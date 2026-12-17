@@ -1,10 +1,9 @@
 "use strict";
 /* Classe 1B - Punti
-   App statica per GitHub Pages.
-   - Senza configurazione Firebase: modalità demo locale (localStorage).
-   - Con Firebase configurato in config.js: Auth + Firestore, tempo reale.
+   App statica per GitHub Pages, collegata a Firebase (Auth + Firestore).
+   Se config.js non e' compilato usa dati locali sul dispositivo.
    Nessuna password viene salvata in chiaro da questa app:
-   in demo si salva solo un hash con salt; online le gestisce Firebase Auth. */
+   in locale si salva solo un hash con salt; online le gestisce Firebase Auth. */
 
 const ADMIN_SLUG = "simone.rusticali";
 const DEMO_KEY = "classe1b_demo_v1";
@@ -40,6 +39,43 @@ function uid() {
 }
 function isAdminUser(u) { return !!(u && u.isAdmin && u.status === "approved"); }
 function isRepUser(u) { return !!(u && u.status === "approved" && (u.isAdmin || u.isClassRep)); }
+const DEFAULT_RULES = [
+  { id: "regola-aiuto", title: "Aiutare un compagno in un esercizio", points: 2 },
+  { id: "regola-partecipare", title: "Partecipare bene alla lezione", points: 1 },
+  { id: "regola-rutto", title: "Rutto in classe", points: -1 },
+  { id: "regola-disturbare", title: "Disturbare la lezione", points: -2 }
+];
+function canDeleteAccount(actor, target) {
+  if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
+  if (isAdminUser(actor)) return true;
+  return isRepUser(actor) && target.role === "student" && !target.isClassRep;
+}
+function canSilenceUser(actor, target) {
+  if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
+  if (isAdminUser(actor)) return true;
+  return isRepUser(actor) && target.role === "student" && !target.isClassRep;
+}
+function friendlyError(error, fallback) {
+  const code = error && error.code ? String(error.code) : "";
+  const message = error && error.message ? String(error.message) : "";
+  if (/permission-denied|insufficient permissions/i.test(code + " " + message)) {
+    return "Non hai il permesso di fare questa cosa. Se pensi sia un errore, parlane con Simone.";
+  }
+  if (/unavailable|network|offline|failed to fetch/i.test(code + " " + message)) {
+    return "Connessione non riuscita. Controlla internet e riprova.";
+  }
+  if (/too-many-requests/i.test(code)) return "Troppi tentativi. Aspetta un po' e riprova.";
+  if (/weak-password/i.test(code)) return "La password deve avere almeno 6 caratteri.";
+  if (/email-already-in-use/i.test(code)) return "Esiste già un account con questo nome e cognome. Prova ad accedere.";
+  if (/requires-recent-login/i.test(code)) return "Per sicurezza esci, rientra e riprova subito.";
+  if (/^(auth|firestore|storage)\//.test(code)) return fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
+  return message || fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
+}
+function validNameParts(firstName, lastName) {
+  const slug = slugifyName(firstName, lastName);
+  const parts = slug.split(".").filter(Boolean);
+  return parts.length >= 2 ? slug : "";
+}
 function canApproveUser(actor, target) {
   if (!actor || !target || target.status !== "pending") return false;
   if (target.role === "teacher") return isAdminUser(actor);
@@ -139,12 +175,9 @@ function emptyDemoData() {
   const now = Date.now();
   return {
     users: [],
-    rules: [
-      { id: "regola-aiuto", title: "Aiutare un compagno in un esercizio", points: 2, createdBy: "sistema", createdByName: "Regolamento iniziale", createdAt: now },
-      { id: "regola-partecipare", title: "Partecipare bene alla lezione", points: 1, createdBy: "sistema", createdByName: "Regolamento iniziale", createdAt: now },
-      { id: "regola-rutto", title: "Rutto in classe", points: -1, createdBy: "sistema", createdByName: "Regolamento iniziale", createdAt: now },
-      { id: "regola-disturbare", title: "Disturbare la lezione", points: -2, createdBy: "sistema", createdByName: "Regolamento iniziale", createdAt: now }
-    ],
+    rules: DEFAULT_RULES.map((r) => Object.assign({}, r, {
+      createdBy: "sistema", createdByName: "Regolamento iniziale", createdAt: now
+    })),
     actions: [],
     groups: [],
     notifications: []
@@ -188,7 +221,7 @@ class LocalStore {
   state() {
     const me = this.data.users.find((u) => u.id === this.sessionUserId) || null;
     return {
-      mode: this.mode, ready: true, me,
+      mode: this.mode, ready: true, rulesLoaded: true, orphanAuth: false, me,
       users: this.data.users.map(publicUser),
       rules: this.data.rules, actions: this.data.actions,
       groups: this.data.groups, notifications: this.data.notifications
@@ -206,7 +239,8 @@ class LocalStore {
     firstName = firstName.trim(); lastName = lastName.trim();
     if (!firstName || !lastName) throw new Error("Scrivi nome e cognome.");
     if (!password || password.length < 6) throw new Error("La password deve avere almeno 6 caratteri.");
-    const slug = slugifyName(firstName, lastName);
+    const slug = validNameParts(firstName, lastName);
+    if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
     if (this.data.users.some((u) => u.slug === slug)) {
       throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
     }
@@ -255,11 +289,37 @@ class LocalStore {
   async deleteOwnRegistration() {
     const me = this.requireMe();
     if (me.isAdmin) throw new Error("L'amministratore non può eliminare il proprio account da qui.");
-    this.data.users = this.data.users.filter((u) => u.id !== me.id);
-    this.data.groups.forEach((g) => { g.memberIds = g.memberIds.filter((id) => id !== me.id); });
+    this.cleanupUserData(me.id);
     this.sessionUserId = null;
     this.storage.removeItem(SESSION_KEY);
     this.save(); this.emit();
+  }
+  cleanupUserData(userId) {
+    this.data.users = this.data.users.filter((u) => u.id !== userId);
+    this.data.actions = this.data.actions.filter((a) => a.targetId !== userId && a.reporterId !== userId);
+    this.data.notifications = this.data.notifications.filter((n) => n.createdBy !== userId && n.toUserId !== userId);
+    this.data.groups.forEach((g) => {
+      g.memberIds = (g.memberIds || []).filter((id) => id !== userId);
+      if (g.leaderId === userId) g.leaderId = "";
+    });
+  }
+  async deleteAccount(userId) {
+    const me = this.requireMe();
+    const target = this.data.users.find((u) => u.id === userId);
+    if (!target) throw new Error("Account non trovato.");
+    if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
+    this.cleanupUserData(userId);
+    this.save(); this.emit();
+  }
+  async ensureDefaultRules() {
+    const me = this.requireMe();
+    if (!isRepUser(me) || this.data.rules.length) return false;
+    const now = Date.now();
+    this.data.rules = DEFAULT_RULES.map((r) => Object.assign({}, r, {
+      createdBy: me.id, createdByName: fullName(me), createdAt: now
+    }));
+    this.save(); this.emit();
+    return true;
   }
   async heartbeat() {
     const me = this.me();
@@ -269,6 +329,7 @@ class LocalStore {
   }
   async updatePhoto(photo) {
     const me = this.requireMe();
+    if (photo && photo.length >= 90000) throw new Error("Questa foto è troppo pesante. Scegline una più piccola.");
     me.photo = photo || "";
     this.save(); this.emit();
   }
@@ -307,9 +368,8 @@ class LocalStore {
   }
   async toggleSilence(userId) {
     const me = this.requireMe();
-    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono silenziare.");
     const target = this.data.users.find((u) => u.id === userId);
-    if (!target || target.isAdmin) throw new Error("Questa persona non può essere silenziata.");
+    if (!canSilenceUser(me, target)) throw new Error("Non hai il permesso di silenziare questa persona.");
     target.silenced = !target.silenced;
     this.notify("user", target.silenced
       ? "Sei stato silenziato: per ora non puoi segnalare azioni."
@@ -321,7 +381,10 @@ class LocalStore {
     if (!isAdminUser(me)) throw new Error("Solo Simone può correggere i nomi degli altri.");
     const target = this.data.users.find((u) => u.id === userId);
     if (!target) throw new Error("Utente non trovato.");
-    const slug = slugifyName(firstName, lastName);
+    if (target.isAdmin) throw new Error("Il nome dell'amministratore non si cambia da qui.");
+    const slug = validNameParts(firstName, lastName);
+    if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
+    if (slug === ADMIN_SLUG) throw new Error("Questo nome è riservato a Simone.");
     if (this.data.users.some((u) => u.id !== userId && u.slug === slug)) {
       throw new Error("Esiste già un account con questo nome e cognome.");
     }
@@ -334,6 +397,9 @@ class LocalStore {
     title = String(title || "").trim();
     if (!title) throw new Error("Scrivi il titolo della regola.");
     if (!validateRulePoints(points)) throw new Error("I punti devono essere da -15 a +15, senza lo zero.");
+    if (this.data.rules.some((r) => r.title.trim().toLowerCase() === title.toLowerCase())) {
+      throw new Error("Questa regola esiste già nel regolamento.");
+    }
     const rule = { id: uid(), title, points, createdBy: me.id, createdByName: fullName(me), createdAt: Date.now() };
     this.data.rules.push(rule);
     this.notify("all", "Nuova regola nel regolamento: " + title + " (" + fmtPoints(points) + " punti).", me.id);
@@ -444,10 +510,12 @@ function publicUser(u) {
 }
 
 /* ---------------- Livello dati: Firebase (online, tempo reale) ----------------
-   L'utente vede solo nome e cognome. Dentro Firebase Auth l'account usa
-   un'email interna derivata dal nome (es. mario.rossi@classe1b.example.com),
-   che non è una vera casella email: per questo il recupero password via
-   email non è possibile (vedi README). La foto profilo è una piccola
+   L'utente vede solo nome e cognome. Dentro Firebase Auth le nuove
+   registrazioni usano un'email interna univoca collegata al nome nella
+   raccolta usernames (i vecchi account con email derivata dal nome
+   continuano a funzionare). Non è una vera casella email: per questo il
+   recupero password via email non è possibile (vedi README). La foto
+   profilo è una piccola
    immagine compressa salvata nel documento utente: niente Storage a pagamento. */
 function internalEmail(slug) { return slug + "@classe1b.example.com"; }
 
@@ -458,6 +526,8 @@ class FirebaseStore {
     this.authUser = null;
     this.meDoc = null;
     this.readyFlag = false;
+    this.rulesLoaded = false;
+    this.busyAuth = false;
     this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [] };
     this.unsubscribers = [];
     firebase.initializeApp(config);
@@ -470,6 +540,8 @@ class FirebaseStore {
   state() {
     return {
       mode: this.mode, ready: this.readyFlag !== false,
+      rulesLoaded: this.rulesLoaded,
+      orphanAuth: !!(this.authUser && this.readyFlag && !this.meDoc && !this.busyAuth),
       me: this.meDoc,
       users: this.collections.users, rules: this.collections.rules,
       actions: this.collections.actions, groups: this.collections.groups,
@@ -481,6 +553,7 @@ class FirebaseStore {
   onAuth(user) {
     this.readyFlag = true;
     this.authUser = user;
+    this.rulesLoaded = false;
     this.subscribedAll = false;
     this.clearSubs();
     this.meDoc = null;
@@ -499,6 +572,7 @@ class FirebaseStore {
     ["users", "rules", "actions", "groups", "notifications"].forEach((name) => {
       const unsub = this.db.collection(name).onSnapshot((snap) => {
         this.collections[name] = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+        if (name === "rules") this.rulesLoaded = true;
         this.emit();
       }, () => {});
       this.unsubscribers.push(unsub);
@@ -519,54 +593,99 @@ class FirebaseStore {
     firstName = firstName.trim(); lastName = lastName.trim();
     if (!firstName || !lastName) throw new Error("Scrivi nome e cognome.");
     if (!password || password.length < 6) throw new Error("La password deve avere almeno 6 caratteri.");
-    const slug = slugifyName(firstName, lastName);
-    const existing = await this.db.collection("usernames").doc(slug).get();
-    if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
-    let isAdmin = false;
-    if (slug === ADMIN_SLUG) {
-      const meta = await this.db.collection("meta").doc("app").get();
-      isAdmin = !meta.exists;
-      if (!isAdmin) throw new Error("L'account amministratore esiste già.");
-    }
-    let cred;
+    const slug = validNameParts(firstName, lastName);
+    if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
+    this.busyAuth = true;
     try {
-      cred = await this.auth.createUserWithEmailAndPassword(internalEmail(slug), password);
-    } catch (e) {
-      if (e.code === "auth/email-already-in-use") throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
-      throw new Error("Registrazione non riuscita: " + e.message);
+      const existing = await this.db.collection("usernames").doc(slug).get();
+      if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
+      let isAdmin = false;
+      if (slug === ADMIN_SLUG) {
+        const meta = await this.db.collection("meta").doc("app").get();
+        isAdmin = !meta.exists;
+        if (!isAdmin) throw new Error("L'account amministratore esiste già.");
+      }
+      // Email interna univoca: se un account falso viene eliminato, il vero
+      // studente puo' registrarsi con lo stesso nome senza scontri con il
+      // vecchio account di accesso rimasto in Firebase Auth.
+      let email = "";
+      let cred = null;
+      for (let attempt = 0; attempt < 3 && !cred; attempt++) {
+        email = slug + "." + Math.random().toString(36).slice(2, 10) + "@classe1b.example.com";
+        try {
+          cred = await this.auth.createUserWithEmailAndPassword(email, password);
+        } catch (e) {
+          if (e.code !== "auth/email-already-in-use" || attempt === 2) {
+            throw new Error(friendlyError(e, "Registrazione non riuscita. Riprova tra un attimo."));
+          }
+        }
+      }
+      const userDoc = {
+        firstName, lastName, slug, email,
+        role: isAdmin ? "student" : role,
+        status: isAdmin ? "approved" : "pending",
+        isAdmin, isClassRep: isAdmin, silenced: false,
+        photo: photo || "", createdAt: Date.now(), lastSeen: Date.now()
+      };
+      try {
+        await this.db.collection("users").doc(cred.user.uid).set(userDoc);
+        await this.db.collection("usernames").doc(slug).set({ uid: cred.user.uid, email });
+        if (isAdmin) {
+          await this.db.collection("meta").doc("app").set({ adminUid: cred.user.uid, createdAt: Date.now() });
+        } else {
+          await this.notify(role === "teacher" ? "admin" : "reps",
+            firstName + " " + lastName + (role === "teacher"
+              ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
+              : " si è registrato e aspetta di essere approvato."), cred.user.uid);
+        }
+      } catch (e) {
+        // Niente account a meta': se la scrittura fallisce, rimuovi l'accesso appena creato.
+        await this.db.collection("usernames").doc(slug).delete().catch(() => {});
+        await this.db.collection("users").doc(cred.user.uid).delete().catch(() => {});
+        await cred.user.delete().catch(() => {});
+        throw new Error(friendlyError(e, "Registrazione non riuscita. Riprova tra un attimo."));
+      }
+      this.meDoc = Object.assign({ id: cred.user.uid }, userDoc);
+      return this.meDoc;
+    } finally {
+      this.busyAuth = false;
+      this.emit();
     }
-    const userDoc = {
-      firstName, lastName, slug, email: internalEmail(slug),
-      role: isAdmin ? "student" : role,
-      status: isAdmin ? "approved" : "pending",
-      isAdmin, isClassRep: isAdmin, silenced: false,
-      photo: photo || "", createdAt: Date.now(), lastSeen: Date.now()
-    };
-    await this.db.collection("users").doc(cred.user.uid).set(userDoc);
-    await this.db.collection("usernames").doc(slug).set({ uid: cred.user.uid, email: internalEmail(slug) });
-    if (isAdmin) {
-      await this.db.collection("meta").doc("app").set({ adminUid: cred.user.uid, createdAt: Date.now() });
-    } else {
-      await this.notify(role === "teacher" ? "admin" : "reps",
-        firstName + " " + lastName + (role === "teacher"
-          ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
-          : " si è registrato e aspetta di essere approvato."), cred.user.uid);
-    }
-    return Object.assign({ id: cred.user.uid }, userDoc);
   }
   async login({ firstName, lastName, password }) {
     const slug = slugifyName(firstName, lastName);
     let email = internalEmail(slug);
+    let usernameDoc = null;
     try {
       const doc = await this.db.collection("usernames").doc(slug).get();
-      if (doc.exists && doc.data().email) email = doc.data().email;
+      if (doc.exists) { usernameDoc = doc.data(); if (usernameDoc.email) email = usernameDoc.email; }
     } catch (e) { /* si prova comunque con l'email derivata */ }
+    this.busyAuth = true;
     try {
       const cred = await this.auth.signInWithEmailAndPassword(email, password);
+      const profile = await this.db.collection("users").doc(cred.user.uid).get().catch(() => null);
+      if (!profile || !profile.exists) {
+        // Account eliminato dai rappresentanti: l'accesso residuo non deve rientrare.
+        await this.auth.signOut().catch(() => {});
+        throw new Error("Questo account non esiste più. Se sei tu il vero studente, registrati di nuovo con il tuo nome.");
+      }
+      const data = profile.data();
+      if (data.slug !== slug) {
+        await this.auth.signOut().catch(() => {});
+        throw new Error("Accesso non riuscito: controlla nome, cognome e password.");
+      }
+      if (!usernameDoc) {
+        await this.db.collection("usernames").doc(slug)
+          .set({ uid: cred.user.uid, email: data.email || email }).catch(() => {});
+      }
       await this.db.collection("users").doc(cred.user.uid).update({ lastSeen: Date.now() }).catch(() => {});
       return cred.user;
     } catch (e) {
+      if (e && /account non esiste|Accesso non riuscito/.test(e.message || "")) throw e;
       throw new Error("Accesso non riuscito: controlla nome, cognome e password.");
+    } finally {
+      this.busyAuth = false;
+      this.emit();
     }
   }
   async logout() {
@@ -579,10 +698,69 @@ class FirebaseStore {
   async deleteOwnRegistration() {
     const me = this.requireMe();
     if (me.isAdmin) throw new Error("L'amministratore non può eliminare il proprio account da qui.");
-    await this.db.collection("usernames").doc(me.slug).delete().catch(() => {});
-    await this.db.collection("users").doc(me.id).delete().catch(() => {});
+    await this.deleteAccountData(me);
     this.subscribedAll = false;
-    await this.auth.currentUser.delete();
+    try { await this.auth.currentUser.delete(); }
+    catch (e) { await this.auth.signOut().catch(() => {}); }
+  }
+  async deleteAccountData(target) {
+    // Elimina profilo, nome di accesso, azioni, notifiche e gruppi.
+    // L'account in Firebase Auth di un'altra persona non si puo' cancellare
+    // dal browser: resta orfano, senza profilo, e l'app gli impedisce di
+    // rientrare (vedi login). Le nuove registrazioni usano email interne
+    // univoche, quindi il nome torna libero per il vero studente.
+    const userId = target.id;
+    const ops = [];
+    this.collections.actions
+      .filter((a) => a.targetId === userId || a.reporterId === userId)
+      .forEach((a) => ops.push((batch) => batch.delete(this.db.collection("actions").doc(a.id))));
+    this.collections.notifications
+      .filter((n) => n.createdBy === userId || n.toUserId === userId)
+      .forEach((n) => ops.push((batch) => batch.delete(this.db.collection("notifications").doc(n.id))));
+    this.collections.groups
+      .filter((g) => (g.memberIds || []).includes(userId) || g.leaderId === userId)
+      .forEach((g) => ops.push((batch) => batch.update(this.db.collection("groups").doc(g.id), {
+        memberIds: (g.memberIds || []).filter((id) => id !== userId),
+        leaderId: g.leaderId === userId ? "" : (g.leaderId || "")
+      })));
+    // Lotti da 400: profilo e nome per ultimi, cosi' se qualcosa si
+    // interrompe l'account resta visibile e si puo' riprovare.
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = this.db.batch();
+      ops.slice(i, i + 400).forEach((op) => op(batch));
+      await batch.commit();
+    }
+    const finalBatch = this.db.batch();
+    if (target.slug) finalBatch.delete(this.db.collection("usernames").doc(target.slug));
+    finalBatch.delete(this.db.collection("users").doc(userId));
+    await finalBatch.commit();
+  }
+  async deleteAccount(userId) {
+    const me = this.requireMe();
+    const target = this.collections.users.find((u) => u.id === userId);
+    if (!target) throw new Error("Account non trovato.");
+    if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
+    await this.deleteAccountData(target);
+  }
+  async ensureDefaultRules() {
+    const me = this.requireMe();
+    if (!isRepUser(me) || !this.rulesLoaded || this.collections.rules.length) return false;
+    const now = Date.now();
+    const batch = this.db.batch();
+    DEFAULT_RULES.forEach((r) => {
+      batch.set(this.db.collection("rules").doc(r.id), {
+        title: r.title, points: r.points,
+        createdBy: me.id, createdByName: fullName(me), createdAt: now
+      });
+    });
+    try {
+      await batch.commit();
+    } catch (e) {
+      const existing = await this.db.collection("rules").limit(1).get().catch(() => null);
+      if (existing && !existing.empty) return true;
+      throw e;
+    }
+    return true;
   }
   async heartbeat() {
     if (!this.authUser || !this.meDoc) return;
@@ -590,6 +768,7 @@ class FirebaseStore {
   }
   async updatePhoto(photo) {
     const me = this.requireMe();
+    if (photo && photo.length >= 90000) throw new Error("Questa foto è troppo pesante. Scegline una più piccola.");
     await this.db.collection("users").doc(me.id).update({ photo: photo || "" });
   }
   async changePassword(currentPassword, newPassword) {
@@ -624,9 +803,8 @@ class FirebaseStore {
   }
   async toggleSilence(userId) {
     const me = this.requireMe();
-    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono silenziare.");
     const target = this.collections.users.find((u) => u.id === userId);
-    if (!target || target.isAdmin) throw new Error("Questa persona non può essere silenziata.");
+    if (!canSilenceUser(me, target)) throw new Error("Non hai il permesso di silenziare questa persona.");
     await this.db.collection("users").doc(userId).update({ silenced: !target.silenced });
     await this.notify("user", !target.silenced
       ? "Sei stato silenziato: per ora non puoi segnalare azioni."
@@ -637,7 +815,10 @@ class FirebaseStore {
     if (!isAdminUser(me)) throw new Error("Solo Simone può correggere i nomi degli altri.");
     const target = this.collections.users.find((u) => u.id === userId);
     if (!target) throw new Error("Utente non trovato.");
-    const slug = slugifyName(firstName, lastName);
+    if (target.isAdmin) throw new Error("Il nome dell'amministratore non si cambia da qui.");
+    const slug = validNameParts(firstName, lastName);
+    if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
+    if (slug === ADMIN_SLUG) throw new Error("Questo nome è riservato a Simone.");
     if (slug !== target.slug) {
       const existing = await this.db.collection("usernames").doc(slug).get();
       if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome.");
@@ -656,6 +837,9 @@ class FirebaseStore {
     title = String(title || "").trim();
     if (!title) throw new Error("Scrivi il titolo della regola.");
     if (!validateRulePoints(points)) throw new Error("I punti devono essere da -15 a +15, senza lo zero.");
+    if (this.collections.rules.some((r) => r.title.trim().toLowerCase() === title.toLowerCase())) {
+      throw new Error("Questa regola esiste già nel regolamento.");
+    }
     const ref = await this.db.collection("rules").add({
       title, points, createdBy: me.id, createdByName: fullName(me), createdAt: Date.now()
     });
@@ -777,8 +961,9 @@ class FirebaseStore {
 }
 
 /* ---------------- Interfaccia ----------------
-   Navigazione semplice: Home, Segnala, Classifica, Regole, Altro.
-   Le sezioni secondarie stanno in "Altro" con una spiegazione ciascuna. */
+   Semplice e breve: Home, Persone, Classifica, Altro.
+   Il profilo si apre toccando la propria foto in alto a destra.
+   Le azioni si aggiungono dalla lista Persone, a fianco di ogni compagno. */
 const ICONS = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v10h12V10"/></svg>',
   azioni: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
@@ -795,16 +980,20 @@ const ICONS = {
 };
 
 let store = null;
-let S = null; // stato corrente
+let S = null;
 let currentView = "home";
+let lastRenderedView = "";
 let authTab = "login";
 let authError = "";
 let authNotice = "";
 let pendingPhoto = "";
 let profilePhotoDraft = null;
 let historyFilter = "";
+let peopleFilter = "";
+let actionTargetId = "";
 let seenNotificationIds = null;
 let lastMeId = null;
+let seedingRulesFor = "";
 
 function avatarHtml(user, sizeClass, showOnline) {
   const online = user && user.lastSeen && (Date.now() - user.lastSeen < ONLINE_WINDOW_MS);
@@ -814,13 +1003,24 @@ function avatarHtml(user, sizeClass, showOnline) {
   return '<span class="avatar ' + (sizeClass || "") + '">' + inner +
     (showOnline ? '<span class="online-dot' + (online ? "" : " off") + '"></span>' : "") + "</span>";
 }
+function roleLabel(user) {
+  if (!user) return "";
+  if (user.isAdmin) return "Amministratore";
+  if (user.isClassRep) return "Rappresentante";
+  if (user.role === "teacher") return "Professore/Professoressa";
+  return "Studente";
+}
 function roleTags(user) {
   let tags = "";
   if (user.isAdmin) tags += '<span class="tag gold">Amministratore</span>';
   else if (user.isClassRep) tags += '<span class="tag blue">Rappresentante</span>';
-  if (user.role === "teacher") tags += '<span class="tag">Professore/Professoressa</span>';
+  if (user.role === "teacher") tags += '<span class="tag">Prof.</span>';
   if (user.silenced) tags += '<span class="tag red">Silenziato</span>';
   return tags;
+}
+function nameTitle(user, withTags) {
+  return '<div class="row-title"><span class="name-text">' + esc(fullName(user)) + "</span>" +
+    (withTags ? roleTags(user) : "") + "</div>";
 }
 function pointsPill(n) {
   return '<span class="points-pill' + (n < 0 ? " negative" : "") + '">' + fmtPoints(n) + "</span>";
@@ -841,11 +1041,14 @@ function pendingCounts() {
     actions: isRepUser(me) ? S.actions.filter((a) => a.status === "pending").length : 0
   };
 }
-function screenHead(title, desc) {
-  return '<div class="screen-head"><h1>' + title + "</h1>" +
-    (desc ? "<p>" + desc + "</p>" : "") + "</div>";
+function screenHead(icon, title, desc) {
+  return '<div class="screen-head"><span class="screen-icon" aria-hidden="true">' + ICONS[icon] + "</span>" +
+    '<div class="screen-head-text"><h1>' + title + "</h1>" +
+    (desc ? "<p>" + desc + "</p>" : "") + "</div></div>";
 }
-
+function backButton(view, label) {
+  return '<button type="button" class="ghost back-btn" data-action="nav" data-view="' + view + '">‹ ' + label + "</button>";
+}
 function captureFormState() {
   const saved = [];
   document.querySelectorAll("[data-form]").forEach((form) => {
@@ -861,7 +1064,9 @@ function captureFormState() {
   return {
     saved,
     focusName: active && active.name ? active.name : "",
-    focusForm: active && active.closest("[data-form]") ? active.closest("[data-form]").dataset.form : ""
+    focusForm: active && active.closest("[data-form]") ? active.closest("[data-form]").dataset.form : "",
+    focusId: active && active.id ? active.id : "",
+    selectionStart: active && typeof active.selectionStart === "number" ? active.selectionStart : null
   };
 }
 function restoreFormState(state) {
@@ -873,116 +1078,137 @@ function restoreFormState(state) {
     document.querySelectorAll(selector).forEach((el) => {
       if (item.type === "checkbox" || item.type === "radio") {
         if (el.value === item.value) el.checked = item.checked;
-      } else if (document.activeElement === el || el.value !== item.value) {
+      } else if (el.value !== item.value) {
         el.value = item.value;
       }
     });
   });
-  if (state.focusName && state.focusForm) {
-    const el = document.querySelector('[data-form="' + state.focusForm + '"] [name="' + state.focusName + '"]');
-    if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+  let el = null;
+  if (state.focusForm && state.focusName) {
+    el = document.querySelector('[data-form="' + state.focusForm + '"] [name="' + state.focusName + '"]');
+  } else if (state.focusId) {
+    el = document.getElementById(state.focusId);
   }
+  if (el && document.activeElement !== el) {
+    el.focus({ preventScroll: true });
+    if (state.selectionStart !== null && el.setSelectionRange) {
+      try { el.setSelectionRange(state.selectionStart, state.selectionStart); } catch (e) {}
+    }
+  }
+}
+function maybeSeedDefaultRules() {
+  if (!S || !S.me || S.me.status !== "approved" || !isRepUser(S.me)) return;
+  if (!S.rulesLoaded || S.rules.length) return;
+  if (seedingRulesFor === S.me.id) return;
+  seedingRulesFor = S.me.id;
+  store.ensureDefaultRules().catch(() => {
+    seedingRulesFor = "";
+    showToast("Regole", "Non sono riuscito a creare le regole di esempio. Puoi aggiungerle da Altro, poi Regole.");
+  });
 }
 function render() {
   if (!S) return;
   const formState = captureFormState();
-  const demoBanner = document.getElementById("demo-banner");
-  demoBanner.hidden = S.mode !== "demo";
   renderHeader();
   const app = document.getElementById("app");
   const nav = document.getElementById("bottom-nav");
+  let viewKey = currentView;
+  let html = "";
   if (S.ready === false) {
+    viewKey = "caricamento";
     nav.hidden = true;
-    app.innerHTML = '<section class="card center-card center"><div class="waiting-icon">' +
+    html = '<section class="card center-card center"><div class="waiting-icon">' +
       ICONS.attesa + "</div><h1>Caricamento…</h1>" +
       '<p class="muted">Sto controllando il tuo accesso.</p></section>';
-    return;
-  }
-  if (!S.me) {
+  } else if (!S.me && S.orphanAuth) {
+    viewKey = "eliminato";
     nav.hidden = true;
-    app.innerHTML = authView();
-    bindAuthPhoto();
-    restoreFormState(formState);
-    return;
-  }
-  if (S.me.status !== "approved") {
+    html = deletedAccountView();
+  } else if (!S.me) {
+    viewKey = "accesso";
     nav.hidden = true;
-    app.innerHTML = waitingView();
-    restoreFormState(formState);
-    return;
-  }
-  const allowed = allowedViews();
-  if (!allowed.includes(currentView)) currentView = S.me.role === "teacher" ? "classifiche" : "home";
-  const navViews = availableViews();
-  const activeNav = navViews.some((v) => v.id === currentView) ? currentView : "altro";
-  nav.hidden = false;
-  nav.innerHTML = navViews.map((v) => {
-    let badge = "";
+    html = authView();
+  } else if (S.me.status !== "approved") {
+    viewKey = "attesa";
+    nav.hidden = true;
+    html = waitingView();
+  } else {
+    const allowed = allowedViews();
+    if (!allowed.includes(currentView)) currentView = S.me.role === "teacher" ? "classifiche" : "home";
+    viewKey = currentView;
+    const navViews = availableViews();
+    const activeNav = navViews.some((v) => v.id === currentView) ? currentView
+      : currentView === "aggiungi-azione" ? "persone" : "altro";
+    nav.hidden = false;
     const pending = pendingCounts();
-    if (v.id === "altro") {
-      const total = unreadCount() + pending.registrations + pending.actions;
-      if (total > 0) badge = '<span class="badge-count">' + total + "</span>";
-    }
-    if (v.id === "azioni" && pending.actions > 0) {
-      badge = '<span class="badge-count">' + pending.actions + "</span>";
-    }
-    return '<button type="button" data-action="nav" data-view="' + v.id + '" class="' +
-      (activeNav === v.id ? "active" : "") + '" aria-current="' + (activeNav === v.id ? "page" : "false") + '">' +
-      ICONS[v.id] + "<span>" + v.label + "</span>" + badge + "</button>";
-  }).join("");
-  const renderers = {
-    home: homeView, azioni: azioniView, classifiche: classificheView,
-    regolamento: regolamentoView, altro: altroView, cronologia: cronologiaView,
-    persone: personeView, gruppi: gruppiView, notifiche: notificheView,
-    gestione: gestioneView, profilo: profiloView
-  };
-  app.innerHTML = renderers[currentView]();
+    nav.innerHTML = navViews.map((v) => {
+      let badge = "";
+      if (v.id === "altro") {
+        const total = unreadCount() + pending.registrations + pending.actions;
+        if (total > 0) badge = '<span class="badge-count">' + total + "</span>";
+      }
+      return '<button type="button" data-action="nav" data-view="' + v.id + '" class="' +
+        (activeNav === v.id ? "active" : "") + '" aria-current="' + (activeNav === v.id ? "page" : "false") + '">' +
+        ICONS[v.id] + "<span>" + v.label + "</span>" + badge + "</button>";
+    }).join("");
+    const renderers = {
+      home: homeView, persone: personeView, "aggiungi-azione": aggiungiAzioneView,
+      classifiche: classificheView, regolamento: regolamentoView, altro: altroView,
+      cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
+      gestione: gestioneView, profilo: profiloView
+    };
+    html = renderers[currentView]();
+  }
+  document.body.dataset.view = ["accesso", "attesa", "eliminato", "caricamento"].includes(viewKey) ? "home" : viewKey;
+  const changed = viewKey !== lastRenderedView;
+  lastRenderedView = viewKey;
+  app.innerHTML = '<div class="' + (changed ? "page-enter" : "") + '">' + html + "</div>";
+  if (viewKey === "accesso") bindAuthPhoto();
   restoreFormState(formState);
-  if (currentView === "notifiche") {
+  if (currentView === "notifiche" && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
   }
+  maybeSeedDefaultRules();
 }
 function availableViews() {
   if (S.me.role === "teacher") {
     return [
       { id: "classifiche", label: "Classifica" },
-      { id: "regolamento", label: "Regole" },
-      { id: "profilo", label: "Profilo" }
+      { id: "regolamento", label: "Regole" }
     ];
   }
   return [
     { id: "home", label: "Home" },
-    { id: "azioni", label: "Segnala" },
+    { id: "persone", label: "Persone" },
     { id: "classifiche", label: "Classifica" },
-    { id: "regolamento", label: "Regole" },
     { id: "altro", label: "Altro" }
   ];
 }
 function allowedViews() {
   if (S.me.role === "teacher") return ["classifiche", "regolamento", "profilo"];
-  const views = ["home", "azioni", "classifiche", "regolamento", "altro",
-    "cronologia", "persone", "gruppi", "notifiche", "profilo"];
+  const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
+    "regolamento", "cronologia", "gruppi", "notifiche", "profilo"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
 function renderHeader() {
   const el = document.getElementById("header-user");
   if (!S.me) { el.innerHTML = ""; return; }
-  el.innerHTML = '<div class="who"><strong>' + esc(fullName(S.me)) + "</strong><small>" +
-    (S.me.isAdmin ? "Amministratore" : S.me.isClassRep ? "Rappresentante di classe"
-      : S.me.role === "teacher" ? "Professore/Professoressa" : "Studente") +
-    '</small></div>' + avatarHtml(S.me, "small-av", true) +
-    '<button type="button" class="ghost" data-action="logout">Esci</button>';
+  if (S.me.status === "approved") {
+    el.innerHTML = '<button type="button" class="profile-avatar-btn" data-action="nav" data-view="profilo" ' +
+      'aria-label="Apri il tuo profilo" title="Il tuo profilo">' +
+      avatarHtml(S.me, "small-av", true) + "</button>";
+  } else {
+    el.innerHTML = avatarHtml(S.me, "small-av", false);
+  }
 }
-
-/* ---------------- Accesso e attesa ---------------- */
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card">' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
-      ? "Accedi con nome, cognome e password. Resterai collegato su questo dispositivo."
-      : "Dopo la registrazione, un rappresentante di classe dovrà approvare il tuo account.") + "</p>" +
+      ? "Accedi con nome, cognome e password."
+      : "Dopo la registrazione, un rappresentante dovrà approvare il tuo account.") + "</p>" +
     '<div class="tabs" role="tablist">' +
     '<button type="button" data-action="auth-tab" data-tab="login" class="' + (isLogin ? "active-tab" : "inactive-tab") + '">Accedi</button>' +
     '<button type="button" data-action="auth-tab" data-tab="register" class="' + (!isLogin ? "active-tab" : "inactive-tab") + '">Registrati</button>' +
@@ -990,7 +1216,6 @@ function authView() {
     (authError ? '<div class="error-box">' + esc(authError) + "</div>" : "") +
     (authNotice ? '<div class="ok-box">' + esc(authNotice) + "</div>" : "") +
     (isLogin ? loginForm() : registerForm()) +
-    '<p class="progress-note" style="margin-top:16px">Simone Rusticali deve registrarsi per primo: il suo account diventa amministratore e poi resta bloccato agli altri.</p>' +
     "</section>";
 }
 function loginForm() {
@@ -1012,9 +1237,9 @@ function registerForm() {
     "<label>Chi sei?</label>" +
     '<div class="role-picker">' +
     '<label><input type="radio" name="role" value="student" checked>' +
-    '<span class="role-name">Studente</span><span class="role-desc">Segnala azioni, vede punti e classifica</span></label>' +
+    '<span class="role-name">Studente</span><span class="role-desc">Aggiunge azioni, vede punti e classifica</span></label>' +
     '<label><input type="radio" name="role" value="teacher">' +
-    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede solo regole e classifica</span></label>' +
+    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede solo classifica e regole</span></label>' +
     "</div>" +
     '<label for="reg-photo">Foto profilo <span class="muted">(facoltativa)</span></label>' +
     '<div class="photo-row"><span id="reg-photo-preview">' +
@@ -1049,8 +1274,15 @@ function waitingView() {
     '<p class="progress-note">Questa pagina si aggiorna da sola appena vieni approvato.</p>' +
     '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button></div></section>';
 }
-
-/* ---------------- Home ---------------- */
+function deletedAccountView() {
+  return '<section class="card center-card center">' +
+    '<div class="waiting-icon">' + ICONS.attesa + "</div>" +
+    "<h1>Account eliminato</h1>" +
+    '<p class="muted">Questo account è stato eliminato e non può più entrare. ' +
+    "Se sei tu il vero studente, esci e registrati di nuovo con il tuo nome.</p>" +
+    '<div class="actions-row" style="justify-content:center">' +
+    '<button type="button" data-action="logout">Esci</button></div></section>';
+}
 function homeView() {
   const points = computePoints(S.users, S.actions);
   const myPoints = points[S.me.id] || 0;
@@ -1061,25 +1293,17 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  const now = Date.now();
-  const onlineCount = S.users.filter((u) => u.status === "approved" && now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
-  const recent = S.actions.filter((a) => a.status === "approved")
-    .sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt)).slice(0, 4);
-
-  let html = screenHead("Ciao, " + esc(S.me.firstName),
-    "Qui vedi i tuoi punti e le cose principali della classe.");
-
+  let html = screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
     '<div class="summary-points"><div class="num' + (myPoints < 0 ? " negative" : "") + '">' + myPoints + "</div>" +
     '<div class="label">I tuoi punti</div></div>' +
     '<div class="summary-side">' +
-    '<div class="row-title">' + (myRank ? myRank + "° in classifica" : "Classifica da iniziare") + "</div>" +
-    '<div class="row-sub">' + (myGroup
+    '<div class="row-title"><span class="name-text">' + (myRank ? myRank + "° in classifica" : "Classifica da iniziare") + "</span></div>" +
+    '<div class="row-sub wrap-sub">' + (myGroup
       ? esc(myGroup.name) + ": " + groupPoints(myGroup, points) + " punti" +
         (myGroupRank ? " · " + myGroupRank + "° gruppo" : "")
       : "Non sei ancora in un gruppo. Li crea Simone.") + "</div>" +
     "</div></section>";
-
   if (isRepUser(S.me) && toApprove > 0) {
     html += '<button type="button" class="alert-row" data-action="nav" data-view="gestione">' +
       "<span><strong>" + toApprove + (toApprove === 1 ? " cosa" : " cose") + " da approvare</strong>" +
@@ -1087,61 +1311,144 @@ function homeView() {
       (pending.actions ? " · " + pending.actions + (pending.actions === 1 ? " azione" : " azioni") : "") +
       '</span><span class="chev" aria-hidden="true">›</span></button>';
   }
-
-  const quick = (view, icon, title, desc) =>
-    '<button type="button" class="quick-btn" data-action="nav" data-view="' + view + '">' +
-    '<span class="q-icon">' + ICONS[icon] + '</span><span class="q-title">' + title + "</span>" +
-    '<span class="q-desc">' + desc + "</span></button>";
-  html += '<div class="quick-grid">' +
-    quick("azioni", "azioni", "Segnala un'azione", "Un compagno ha fatto qualcosa? Segnalalo qui.") +
-    quick("classifiche", "classifiche", "Guarda la classifica", "Gruppi e persone, dal primo all'ultimo.") +
-    quick("regolamento", "regolamento", "Leggi le regole", "Cosa vale punti positivi e cosa negativi.") +
-    quick("persone", "persone", "Chi è online", onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.")) +
+  const shortcut = (view, label) =>
+    '<button type="button" class="shortcut-btn to-' + view + '" data-action="nav" data-view="' + view + '">' +
+    ICONS[view] + "<span>" + label + "</span></button>";
+  html += '<div class="shortcut-row">' +
+    shortcut("persone", "Persone") +
+    shortcut("classifiche", "Classifica") +
+    shortcut("regolamento", "Regole") +
     "</div>";
-
-  html += '<section class="card"><div class="section-title"><h2>Ultime azioni approvate</h2>' +
-    '<button type="button" class="ghost" data-action="nav" data-view="cronologia">Cronologia</button></div>';
-  html += recent.length ? '<div class="list">' + recent.map(actionRow).join("") + "</div>"
-    : '<div class="empty">Ancora nessuna azione approvata.<br>Segnala la prima con il tasto Segnala.</div>';
-  html += "</section>";
   return html;
 }
 function actionRow(a) {
   const target = userById(a.targetId);
   return '<div class="row-item">' + avatarHtml(target || { firstName: a.targetName, lastName: "" }, "small-av", false) +
-    '<div class="row-main"><div class="row-title">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</div>" +
-    '<div class="row-sub">Segnalata da ' + esc(a.reporterName) +
+    '<div class="row-main"><div class="row-title"><span class="name-text">' +
+    esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
+    '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) +
     (a.decidedByName ? " · approvata da " + esc(a.decidedByName) : "") +
     " · " + fmtDate(a.decidedAt || a.createdAt) +
     (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" + pointsPill(a.points) + "</div>";
 }
-
-/* ---------------- Altro ---------------- */
+function personeView() {
+  const points = computePoints(S.users, S.actions);
+  const now = Date.now();
+  const filter = peopleFilter.trim().toLowerCase();
+  const people = S.users.filter((u) => u.status === "approved")
+    .filter((u) => !filter || fullName(u).toLowerCase().includes(filter))
+    .sort((a, b) => {
+      const ao = now - (a.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
+      const bo = now - (b.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
+      return ao - bo || fullName(a).localeCompare(fullName(b), "it");
+    });
+  const onlineCount = S.users.filter((u) => u.status === "approved" &&
+    now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
+  let html = screenHead("persone", "Persone",
+    onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.") +
+    " Tocca + Azione a fianco di un compagno.");
+  html += '<div class="search-box"><input id="people-search" type="search" placeholder="Cerca una persona" ' +
+    'aria-label="Cerca una persona" value="' + esc(peopleFilter) + '"></div>';
+  html += '<section class="card">';
+  if (!people.length) {
+    html += '<div class="empty">Nessuna persona trovata.</div>';
+  } else {
+    html += '<div class="list">' + people.map((u) => {
+      const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
+      const g = groupOfUser(S.groups, u.id);
+      const canAdd = u.role === "student" && u.id !== S.me.id;
+      const sub = [online ? "Online ora" : "Non online", roleLabel(u),
+        g ? g.name : ""].filter(Boolean).join(" · ");
+      return '<div class="row-item person-row">' + avatarHtml(u, "small-av", true) +
+        '<div class="row-main">' + nameTitle(u, false) +
+        '<div class="row-sub">' + esc(sub) + "</div></div>" +
+        (u.role === "student" ? pointsPill(points[u.id] || 0) : "") +
+        (canAdd ? '<button type="button" class="add-action-btn" data-action="add-action" data-id="' + u.id + '">+ Azione</button>' : "") +
+        "</div>";
+    }).join("") + "</div>";
+  }
+  html += "</section>";
+  if (S.me.silenced) {
+    html += '<div class="error-box">Sei silenziato: per ora non puoi aggiungere azioni. Parlane con un rappresentante.</div>';
+  }
+  return html;
+}
+function aggiungiAzioneView() {
+  const target = userById(actionTargetId);
+  let html = backButton("persone", "Persone");
+  html += screenHead("azioni", "Aggiungi azione",
+    "Scegli cosa ha fatto. Un rappresentante approverà prima dei punti.");
+  if (!target || target.status !== "approved" || target.role !== "student") {
+    return html + '<section class="card"><div class="empty">Questa persona non è più disponibile. ' +
+      'Torna in Persone e scegli un compagno.</div></section>';
+  }
+  if (target.id === S.me.id) {
+    return html + '<section class="card"><div class="empty">Non puoi aggiungere un\'azione a te stesso.</div></section>';
+  }
+  const points = computePoints(S.users, S.actions);
+  html += '<section class="card"><div class="row-item" style="padding:0;border:0">' +
+    avatarHtml(target, "", true) +
+    '<div class="row-main">' + nameTitle(target, true) +
+    '<div class="row-sub">' + esc(roleLabel(target)) + "</div></div>" +
+    pointsPill(points[target.id] || 0) + "</div></section>";
+  if (S.me.silenced) {
+    return html + '<section class="card"><div class="error-box" style="margin:0">' +
+      "Sei silenziato: per ora non puoi aggiungere azioni. Parlane con un rappresentante.</div></section>";
+  }
+  if (!S.rulesLoaded) {
+    return html + '<section class="card"><div class="empty">Sto caricando le regole…</div></section>';
+  }
+  if (!S.rules.length) {
+    if (isRepUser(S.me)) {
+      return html + '<section class="card"><p class="muted">Non ci sono ancora regole. ' +
+        "Creo quelle di esempio, poi potrai cambiarle da Altro, poi Regole.</p>" +
+        '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le regole di esempio</button></div></section>';
+    }
+    return html + '<section class="card"><div class="empty">Le regole non sono ancora pronte. ' +
+      "Chiedi a un rappresentante di aggiungerle.</div></section>";
+  }
+  const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
+  const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
+  const choiceGroup = (title, cls, list) => !list.length ? "" :
+    '<div class="choice-group"><p class="choice-group-title ' + cls + '">' + title + "</p>" +
+    '<div class="choice-list">' + list.map((r) =>
+      '<label class="choice-item"><input type="radio" name="ruleId" value="' + r.id + '" required>' +
+      '<span class="c-title">' + esc(r.title) + "</span>" + pointsPill(r.points) + "</label>").join("") +
+    "</div></div>";
+  html += '<section class="card"><form data-form="report-action">' +
+    '<input type="hidden" name="targetId" value="' + target.id + '">' +
+    choiceGroup("Azioni positive", "pos", positive) +
+    choiceGroup("Azioni negative", "neg", negative) +
+    '<label for="action-note">Nota <span class="muted">(facoltativa)</span></label>' +
+    '<textarea id="action-note" name="note" maxlength="240" placeholder="Esempio: ha aiutato Marco con i compiti"></textarea>' +
+    '<div class="actions-row"><button type="submit">Invia</button>' +
+    '<button type="button" class="secondary" data-action="nav" data-view="persone">Annulla</button></div>' +
+    "</form></section>";
+  return html;
+}
 function altroView() {
   const pending = pendingCounts();
   const row = (view, title, desc, badge) =>
     '<button type="button" class="menu-row" data-action="nav" data-view="' + view + '">' +
-    '<span class="m-icon">' + ICONS[view] + '</span>' +
-    '<span class="m-main"><span class="m-title">' + title + '</span>' +
+    '<span class="m-icon c-' + view + '">' + ICONS[view] + "</span>" +
+    '<span class="m-main"><span class="m-title">' + title + "</span>" +
     '<span class="m-desc">' + desc + "</span></span>" +
     (badge ? '<span class="m-badge">' + badge + "</span>" : "") +
     '<span class="chev" aria-hidden="true">›</span></button>';
-  let html = screenHead("Altro", "Le altre sezioni dell'app, spiegate una per una.");
+  let html = screenHead("altro", "Altro", "Le altre sezioni, in breve.");
   html += '<div class="menu-list">' +
-    row("cronologia", "Cronologia", "Tutte le azioni approvate e i punti dati o tolti.") +
-    row("persone", "Persone online", "Chi è nell'app in questo momento e i punti di ognuno.") +
-    row("gruppi", "Gruppi", "I gruppi della classe, chi ne fa parte e i loro punti.") +
-    row("notifiche", "Notifiche", "Registrazioni, segnalazioni e approvazioni recenti.", unreadCount() || "") +
+    row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
+    row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
+    row("cronologia", "Cronologia", "Le azioni approvate e i punti dati o tolti.") +
+    row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
     (isRepUser(S.me)
-      ? row("gestione", "Gestione", "Per i rappresentanti: approva registrazioni e azioni.",
+      ? row("gestione", "Gestione", "Approva registrazioni e azioni, elimina account finti.",
           (pending.registrations + pending.actions) || "")
       : "") +
-    row("profilo", "Profilo", "Foto, password, suoni e uscita dall'account.") +
     "</div>";
+  html += '<p class="credit">Ideata e creata da Simone Rusticali</p>';
   return html;
 }
-
-/* ---------------- Classifica e Regole ---------------- */
 function rankRow(rank, mainHtml, pill) {
   return '<div class="row-item"><span class="rank-num ' +
     (rank === 1 ? "first" : rank === 2 ? "second" : rank === 3 ? "third" : "") + '">' + rank + "</span>" +
@@ -1151,17 +1458,17 @@ function classificheView() {
   const points = computePoints(S.users, S.actions);
   const groupRanking = rankGroups(S.groups, points);
   const studentRanking = rankStudents(S.users, points);
-  let html = screenHead("Classifica",
-    "I punti del gruppo sono la somma dei punti dei suoi membri. Vince il gruppo con più punti.");
+  let html = screenHead("classifiche", "Classifica",
+    "I punti del gruppo sono la somma dei punti dei suoi membri.");
   html += '<section class="card"><h2>Gruppi</h2>';
   html += groupRanking.length ? '<div class="list">' + groupRanking.map((r, i) => {
     const leader = userById(r.group.leaderId);
     const members = (r.group.memberIds || []).map((id) => {
-      const u = userById(id); return u ? esc(fullName(u)) : "";
+      const u = userById(id); return u ? fullName(u) : "";
     }).filter(Boolean).join(", ");
     return rankRow(i + 1,
-      '<div class="row-main"><div class="row-title">' + esc(r.group.name) + "</div>" +
-      '<div class="row-sub">' + (members || "Nessuna persona per ora") +
+      '<div class="row-main"><div class="row-title"><span class="name-text">' + esc(r.group.name) + "</span></div>" +
+      '<div class="row-sub wrap-sub">' + esc(members || "Nessuna persona per ora") +
       (leader ? "<br>Rappresentante: " + esc(fullName(leader)) : "") + "</div></div>",
       pointsPill(r.points));
   }).join("") + "</div>" : '<div class="empty">Nessun gruppo creato per ora.</div>';
@@ -1170,8 +1477,8 @@ function classificheView() {
     const g = groupOfUser(S.groups, r.user.id);
     return rankRow(i + 1,
       avatarHtml(r.user, "small-av", true) +
-      '<div class="row-main"><div class="row-title">' + esc(fullName(r.user)) + roleTags(r.user) + "</div>" +
-      '<div class="row-sub">' + (g ? esc(g.name) : "Senza gruppo") + "</div></div>",
+      '<div class="row-main">' + nameTitle(r.user, true) +
+      '<div class="row-sub">' + esc(g ? g.name : "Senza gruppo") + "</div></div>",
       pointsPill(r.points));
   }).join("") + "</div>" : '<div class="empty">Nessuno studente approvato per ora.</div>';
   html += "</section>";
@@ -1180,14 +1487,19 @@ function classificheView() {
 function regolamentoView() {
   const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
   const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
-  const ruleRow = (r) => '<div class="row-item"><div class="row-main"><div class="row-title">' + esc(r.title) + "</div>" +
+  const ruleRow = (r) => '<div class="row-item"><div class="row-main">' +
+    '<div class="row-title"><span class="name-text">' + esc(r.title) + "</span></div>" +
     (r.createdByName ? '<div class="row-sub">Aggiunta da ' + esc(r.createdByName) + "</div>" : "") + "</div>" +
     pointsPill(r.points) +
     (isAdminUser(S.me) ? '<button type="button" class="danger small-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
     "</div>";
-  let html = screenHead("Regole",
-    "Ogni regola vale dei punti, da -15 a +15. I punti arrivano solo dopo l'approvazione di un rappresentante.");
+  let html = screenHead("regolamento", "Regole",
+    "Ogni regola vale da -15 a +15 punti, dopo l'approvazione di un rappresentante.");
   if (isRepUser(S.me)) html += ruleFormCard();
+  if (S.rulesLoaded && !S.rules.length && isRepUser(S.me)) {
+    html += '<section class="card"><p class="muted">Non ci sono ancora regole.</p>' +
+      '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le regole di esempio</button></div></section>';
+  }
   html += '<section class="card"><h2>Azioni positive</h2>' +
     (positive.length ? '<div class="list">' + positive.map(ruleRow).join("") + "</div>"
       : '<div class="empty">Nessuna regola positiva per ora.</div>') + "</section>";
@@ -1204,61 +1516,11 @@ function ruleFormCard() {
   }
   return '<details class="card disclosure"><summary>Aggiungi una regola</summary>' +
     '<div class="disclosure-body">' +
-    '<p class="muted small">Solo i rappresentanti di classe possono farlo. La regola compare subito per tutti.</p>' +
+    '<p class="muted small">Solo i rappresentanti possono farlo. Compare subito per tutti.</p>' +
     '<form data-form="create-rule"><label for="rule-title">Titolo breve della regola</label>' +
     '<input id="rule-title" name="title" maxlength="90" placeholder="Esempio: aiutare un compagno in un esercizio" required>' +
     '<label for="rule-points">Quanto vale?</label><select id="rule-points" name="points">' + options + "</select>" +
     '<div class="actions-row"><button type="submit">Aggiungi alle regole</button></div></form></div></details>';
-}
-
-/* ---------------- Segnala ---------------- */
-function azioniView() {
-  const students = approvedStudents().filter((u) => u.id !== S.me.id);
-  const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
-  const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
-  let html = screenHead("Segnala un'azione",
-    "Tre passaggi semplici. Un rappresentante dovrà approvare prima che i punti vengano assegnati.");
-  html += '<section class="card">';
-  if (S.me.silenced) {
-    html += '<div class="error-box">Sei silenziato: per ora non puoi segnalare azioni. Parlane con un rappresentante.</div>';
-  } else if (!students.length) {
-    html += '<div class="empty">Non ci sono ancora altri studenti approvati da scegliere.</div>';
-  } else if (!S.rules.length) {
-    html += '<div class="empty">Le regole sono vuote: un rappresentante deve prima aggiungerle.</div>';
-  } else {
-    const choiceGroup = (title, cls, list) => !list.length ? "" :
-      '<div class="choice-group"><p class="choice-group-title ' + cls + '">' + title + "</p>" +
-      '<div class="choice-list">' + list.map((r) =>
-        '<label class="choice-item"><input type="radio" name="ruleId" value="' + r.id + '" required>' +
-        '<span class="c-title">' + esc(r.title) + "</span>" + pointsPill(r.points) + "</label>").join("") +
-      "</div></div>";
-    html += '<form data-form="report-action">' +
-      '<div class="step"><div class="step-head"><span class="step-num">1</span>' +
-      '<span><span class="step-title">Chi?</span><br><span class="step-desc">Il compagno che ha fatto l\'azione.</span></span></div>' +
-      '<select id="action-target" name="targetId" required aria-label="Chi ha fatto l\'azione">' +
-      students.map((u) => '<option value="' + u.id + '">' + esc(fullName(u)) + "</option>").join("") + "</select></div>" +
-      '<div class="step"><div class="step-head"><span class="step-num">2</span>' +
-      '<span><span class="step-title">Cosa ha fatto?</span><br><span class="step-desc">Scegli una regola dalla lista.</span></span></div>' +
-      choiceGroup("Azioni positive", "pos", positive) +
-      choiceGroup("Azioni negative", "neg", negative) +
-      "</div>" +
-      '<div class="step"><div class="step-head"><span class="step-num">3</span>' +
-      '<span><span class="step-title">Invia</span><br><span class="step-desc">La nota è facoltativa.</span></span></div>' +
-      '<textarea id="action-note" name="note" maxlength="240" placeholder="Nota facoltativa. Esempio: ha aiutato Marco con i compiti" aria-label="Nota facoltativa"></textarea>' +
-      '<div class="actions-row"><button type="submit">Invia la segnalazione</button></div></div></form>';
-  }
-  html += "</section>";
-  if (isRepUser(S.me)) html += pendingActionsCard();
-  const mine = S.actions.filter((a) => a.reporterId === S.me.id)
-    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 10);
-  html += '<section class="card"><h2>Le tue segnalazioni</h2>' +
-    (mine.length ? '<div class="list">' + mine.map((a) =>
-      '<div class="row-item"><div class="row-main"><div class="row-title">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</div>" +
-      '<div class="row-sub">' + fmtDate(a.createdAt) + " · " +
-      (a.status === "pending" ? "In attesa di approvazione" : a.status === "approved" ? "Approvata" : "Non approvata") +
-      "</div></div>" + pointsPill(a.points) + "</div>").join("") + "</div>"
-      : '<div class="empty">Non hai ancora segnalato nessuna azione.</div>') + "</section>";
-  return html;
 }
 function pendingActionsCard() {
   const pending = S.actions.filter((a) => a.status === "pending")
@@ -1268,24 +1530,23 @@ function pendingActionsCard() {
     html += '<div class="empty">Nessuna azione in attesa. Tutto a posto.</div>';
   } else {
     html += '<div class="list">' + pending.map((a) =>
-      '<div class="row-item"><div class="row-main"><div class="row-title">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</div>" +
-      '<div class="row-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
+      '<div class="row-item manage-row"><div class="row-main">' +
+      '<div class="row-title"><span class="name-text">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
+      '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
       (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" + pointsPill(a.points) +
-      '<div class="inline-actions">' +
+      '<div class="inline-actions" style="padding-left:0">' +
       '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
       '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>' +
       "</div></div>").join("") + "</div>";
   }
   return html + "</section>";
 }
-
-/* ---------------- Sezioni secondarie ---------------- */
 function cronologiaView() {
   const students = approvedStudents();
   let list = S.actions.filter((a) => a.status === "approved");
   if (historyFilter) list = list.filter((a) => a.targetId === historyFilter);
   list = list.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
-  return screenHead("Cronologia", "Tutte le azioni approvate, con i punti assegnati o tolti.") +
+  return screenHead("cronologia", "Cronologia", "Le azioni approvate, con i punti assegnati o tolti.") +
     '<section class="card"><label for="history-filter" style="margin-top:0">Mostra solo le azioni di</label>' +
     '<select id="history-filter" data-change="history-filter">' +
     '<option value="">Tutta la classe</option>' +
@@ -1295,53 +1556,11 @@ function cronologiaView() {
     (list.length ? '<div class="list">' + list.map(actionRow).join("") + "</div>"
       : '<div class="empty">Nessuna azione approvata da mostrare.</div>') + "</section>";
 }
-function personeView() {
-  const points = computePoints(S.users, S.actions);
-  const now = Date.now();
-  const people = S.users.filter((u) => u.status === "approved")
-    .sort((a, b) => {
-      const ao = now - (a.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
-      const bo = now - (b.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
-      return ao - bo || fullName(a).localeCompare(fullName(b), "it");
-    });
-  const onlineCount = people.filter((u) => now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
-  let html = screenHead("Persone online",
-    onlineCount + (onlineCount === 1 ? " persona online" : " persone online") + " in questo momento, con i punti di ognuno.");
-  html += '<section class="card"><div class="list">' + people.map((u) => {
-    const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
-    const g = groupOfUser(S.groups, u.id);
-    let controls = "";
-    if (isRepUser(S.me) && !u.isAdmin && u.id !== S.me.id) {
-      controls += '<button type="button" class="secondary small-btn" data-action="toggle-silence" data-id="' + u.id + '">' +
-        (u.silenced ? "Riattiva" : "Silenzia") + "</button>";
-    }
-    if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin) {
-      controls += '<button type="button" class="secondary small-btn" data-action="toggle-rep" data-id="' + u.id + '">' +
-        (u.isClassRep ? "Togli rappresentante" : "Fai rappresentante") + "</button>";
-    }
-    if (isAdminUser(S.me) && u.id !== S.me.id) {
-      controls += '<button type="button" class="secondary small-btn" data-action="rename-user" data-id="' + u.id + '">Correggi nome</button>';
-    }
-    return '<div class="row-item">' + avatarHtml(u, "small-av", true) +
-      '<div class="row-main"><div class="row-title">' + esc(fullName(u)) + roleTags(u) + "</div>" +
-      '<div class="row-sub">' + (online ? "Online ora" : "Non online") +
-      (g ? " · " + esc(g.name) : "") +
-      (u.role === "student" ? " · " + (points[u.id] || 0) + " punti" : "") + "</div></div>" +
-      (controls ? '<div class="inline-actions">' + controls + "</div>" : "") + "</div>";
-  }).join("") + "</div></section>";
-  if (isRepUser(S.me)) {
-    html += '<section class="card"><h2>Per i rappresentanti</h2>' +
-      '<p class="muted" style="margin:0">Se qualcuno spamma segnalazioni o segnala cose non vere, puoi silenziarlo: non potrà più segnalare azioni finché non lo riattivi.' +
-      (isAdminUser(S.me) ? " Solo tu, Simone, puoi nominare altri rappresentanti e correggere i nomi. Le password degli altri restano private." : "") +
-      "</p></section>";
-  }
-  return html;
-}
 function gruppiView() {
   const points = computePoints(S.users, S.actions);
   const ranking = rankGroups(S.groups, points);
-  let html = screenHead("Gruppi",
-    "Simone crea i gruppi e assegna le persone. Il rappresentante di ogni gruppo può cambiarne il nome.");
+  let html = screenHead("gruppi", "Gruppi",
+    "Simone crea i gruppi. Il rappresentante di ogni gruppo può cambiarne il nome.");
   if (isAdminUser(S.me)) {
     html += '<details class="card disclosure"><summary>Crea un nuovo gruppo</summary>' +
       '<div class="disclosure-body"><form data-form="create-group">' +
@@ -1363,7 +1582,7 @@ function gruppiView() {
       (leader ? esc(fullName(leader)) : "non ancora nominato") + "</strong></p>";
     card += members.length ? '<div class="list">' + members.map((u) =>
       '<div class="row-item">' + avatarHtml(u, "small-av", true) +
-      '<div class="row-main"><div class="row-title">' + esc(fullName(u)) +
+      '<div class="row-main"><div class="row-title"><span class="name-text">' + esc(fullName(u)) + "</span>" +
       (g.leaderId === u.id ? '<span class="tag gold">Rappresentante</span>' : "") + "</div></div>" +
       pointsPill(points[u.id] || 0) + "</div>").join("") + "</div>"
       : '<div class="empty">Nessuna persona in questo gruppo per ora.</div>';
@@ -1386,7 +1605,7 @@ function gruppiView() {
           const inThis = (g.memberIds || []).includes(u.id);
           return '<label class="check-item"><input type="checkbox" name="member" value="' + u.id + '"' +
             (inThis ? " checked" : "") + ">" + avatarHtml(u, "small-av", false) +
-            "<span>" + esc(fullName(u)) +
+            '<span class="check-name">' + esc(fullName(u)) +
             (other && !inThis ? ' <span class="muted small">(ora in ' + esc(other.name) + ")</span>" : "") +
             "</span></label>";
         }).join("") + "</div>" +
@@ -1407,11 +1626,10 @@ function notificheView() {
   const list = S.notifications.filter((n) => notificationRelevant(n, S.me))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
   const canAsk = typeof Notification !== "undefined" && Notification.permission === "default";
-  let html = screenHead("Notifiche",
-    "Registrazioni, segnalazioni e approvazioni, in tempo reale.");
+  let html = screenHead("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni, in tempo reale.");
   if (canAsk) {
-    html += '<section class="card"><p class="muted">Vuoi riceverle anche fuori dall\'app, sul telefono o sul computer?</p>' +
-      '<div class="actions-row"><button type="button" class="gold" data-action="enable-notifications">' +
+    html += '<section class="card"><p class="muted">Vuoi riceverle anche fuori dall\'app?</p>' +
+      '<div class="actions-row"><button type="button" data-action="enable-notifications">' +
       "Attiva le notifiche del dispositivo</button></div></section>";
   } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
     html += '<div class="ok-box">Notifiche del dispositivo attive.</div>';
@@ -1419,43 +1637,71 @@ function notificheView() {
   html += '<section class="card">';
   html += list.length ? '<div class="list">' + list.map((n) => {
     const unread = !(n.readBy || []).includes(S.me.id);
-    return '<div class="row-item"><div class="row-main"><div class="row-title" style="font-weight:600">' + esc(n.text) +
-      (unread ? '<span class="tag red">Nuova</span>' : "") + "</div>" +
+    return '<div class="row-item"><div class="row-main"><div class="row-title wrap-title">' + esc(n.text) +
+      (unread ? ' <span class="tag red">Nuova</span>' : "") + "</div>" +
       '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
   }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>';
   return html + "</section>";
 }
+function accountControls(u) {
+  const controls = [];
+  if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin && u.status === "approved") {
+    controls.push('<button type="button" class="secondary small-btn" data-action="toggle-rep" data-id="' + u.id + '">' +
+      (u.isClassRep ? "Togli rappresentante" : "Fai rappresentante") + "</button>");
+  }
+  if (canSilenceUser(S.me, u) && u.status === "approved") {
+    controls.push('<button type="button" class="secondary small-btn" data-action="toggle-silence" data-id="' + u.id + '">' +
+      (u.silenced ? "Riattiva" : "Silenzia") + "</button>");
+  }
+  if (isAdminUser(S.me) && !u.isAdmin && u.id !== S.me.id) {
+    controls.push('<button type="button" class="secondary small-btn" data-action="rename-user" data-id="' + u.id + '">Correggi nome</button>');
+  }
+  if (canDeleteAccount(S.me, u)) {
+    controls.push('<button type="button" class="danger small-btn" data-action="delete-account" data-id="' + u.id + '">Elimina account</button>');
+  }
+  return controls.length ? '<div class="inline-actions">' + controls.join("") + "</div>" : "";
+}
 function gestioneView() {
   const pendingUsers = S.users.filter((u) => u.status === "pending")
     .sort((a, b) => a.createdAt - b.createdAt);
-  let html = screenHead("Gestione",
-    "Per i rappresentanti: qui approvi le registrazioni e le azioni segnalate.");
+  const accounts = S.users.slice().sort((a, b) =>
+    fullName(a).localeCompare(fullName(b), "it"));
+  let html = screenHead("gestione", "Gestione",
+    "Approva registrazioni e azioni. Elimina gli account finti o sbagliati.");
   html += '<section class="card"><h2>Registrazioni da approvare (' + pendingUsers.length + ")</h2>";
   if (!pendingUsers.length) {
     html += '<div class="empty">Nessuna registrazione in attesa.</div>';
   } else {
     html += '<div class="list">' + pendingUsers.map((u) => {
       const can = canApproveUser(S.me, u);
-      return '<div class="row-item">' + avatarHtml(u, "small-av", false) +
-        '<div class="row-main"><div class="row-title">' + esc(fullName(u)) + roleTags(u) + "</div>" +
-        '<div class="row-sub">Registrato il ' + fmtDate(u.createdAt) +
+      const controls = [];
+      if (can) {
+        controls.push('<button type="button" class="small-btn" data-action="approve-user" data-id="' + u.id + '">Approva</button>');
+        controls.push('<button type="button" class="danger small-btn" data-action="reject-user" data-id="' + u.id + '">Rifiuta</button>');
+      }
+      if (canDeleteAccount(S.me, u)) {
+        controls.push('<button type="button" class="danger small-btn" data-action="delete-account" data-id="' + u.id + '">Elimina account</button>');
+      }
+      return '<div class="row-item manage-row">' + avatarHtml(u, "small-av", false) +
+        '<div class="row-main">' + nameTitle(u, true) +
+        '<div class="row-sub wrap-sub">' + esc(roleLabel(u)) + " · registrato il " + fmtDate(u.createdAt) +
         (u.role === "teacher" && !isAdminUser(S.me) ? " · può approvarlo solo Simone" : "") + "</div></div>" +
-        (can ? '<div class="inline-actions">' +
-          '<button type="button" class="small-btn" data-action="approve-user" data-id="' + u.id + '">Approva</button>' +
-          '<button type="button" class="danger small-btn" data-action="reject-user" data-id="' + u.id + '">Rifiuta</button></div>' : "") +
+        (controls.length ? '<div class="inline-actions">' + controls.join("") + "</div>" : "") +
         "</div>";
     }).join("") + "</div>";
   }
   html += "</section>";
   html += pendingActionsCard();
-  html += ruleFormCard();
-  if (isAdminUser(S.me)) {
-    html += '<section class="card"><h2>Poteri dell\'amministratore</h2>' +
-      '<p class="muted">In Persone nomini i rappresentanti, silenzi chi spamma e correggi i nomi. ' +
-      "In Gruppi crei i gruppi e assegni le persone. Le password degli altri restano private.</p>" +
-      '<div class="actions-row"><button type="button" class="secondary" data-action="nav" data-view="persone">Vai a Persone</button>' +
-      '<button type="button" class="secondary" data-action="nav" data-view="gruppi">Vai a Gruppi</button></div></section>';
-  }
+  html += '<section class="card"><h2>Account della classe</h2>' +
+    '<p class="muted small">Elimina un account solo se è finto o sbagliato: spariscono profilo, punti, azioni e notifiche di quella persona.</p>';
+  html += '<div class="list">' + accounts.map((u) => {
+    const status = u.status === "approved" ? roleLabel(u)
+      : u.status === "pending" ? "In attesa di approvazione" : "Registrazione rifiutata";
+    return '<div class="row-item manage-row">' + avatarHtml(u, "small-av", true) +
+      '<div class="row-main">' + nameTitle(u, true) +
+      '<div class="row-sub">' + esc(status) + (u.silenced ? " · silenziato" : "") + "</div></div>" +
+      accountControls(u) + "</div>";
+  }).join("") + "</div></section>";
   return html;
 }
 function profiloView() {
@@ -1463,12 +1709,13 @@ function profiloView() {
   const photo = profilePhotoDraft !== null ? profilePhotoDraft : me.photo;
   const points = computePoints(S.users, S.actions);
   const g = groupOfUser(S.groups, me.id);
-  return screenHead("Profilo", "La tua foto, la password e le impostazioni.") +
+  return screenHead("profilo", "Il tuo profilo", "Foto, password e uscita dall'account.") +
     '<section class="card"><div class="photo-row" style="margin-top:0">' +
     avatarHtml(Object.assign({}, me, { photo }), "large", true) +
-    '<div><div class="row-title" style="font-size:18px">' + esc(fullName(me)) + roleTags(me) + "</div>" +
-    '<div class="row-sub">' + (me.role === "teacher"
-      ? "Vedi solo regole e classifica."
+    '<div style="min-width:0"><div class="row-title"><span class="name-text" style="font-size:18px">' +
+    esc(fullName(me)) + "</span>" + roleTags(me) + "</div>" +
+    '<div class="row-sub wrap-sub">' + (me.role === "teacher"
+      ? "Vedi solo classifica e regole."
       : (points[me.id] || 0) + " punti" + (g ? " · " + esc(g.name) : " · senza gruppo")) + "</div></div></div>" +
     '<form data-form="profile-photo"><label for="profile-photo-input">Cambia foto profilo</label>' +
     '<input id="profile-photo-input" type="file" accept="image/*">' +
@@ -1488,11 +1735,71 @@ function profiloView() {
     '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
     (Sound.enabled ? "Disattiva i suoni" : "Attiva i suoni") + "</button>" +
     (typeof Notification !== "undefined" && Notification.permission === "default"
-      ? '<button type="button" class="gold" data-action="enable-notifications">Attiva notifiche dispositivo</button>' : "") +
+      ? '<button type="button" data-action="enable-notifications">Attiva notifiche dispositivo</button>' : "") +
     "</div></section>" +
     '<section class="card"><h2>Uscita</h2>' +
-    '<p class="muted">Su questo dispositivo l\'accesso viene ricordato. Se esci, per rientrare servono nome, cognome e password.</p>' +
-    '<div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div></section>';
+    '<p class="muted">Se esci, per rientrare servono nome, cognome e password.</p>' +
+    '<div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div></section>' +
+    '<p class="credit">Ideata e creata da Simone Rusticali</p>';
+}
+function confirmDialog({ title, message, confirmLabel, danger }) {
+  return new Promise((resolve) => {
+    const root = document.getElementById("modal-root");
+    root.innerHTML = '<div class="modal-overlay"><div class="modal-card" role="alertdialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      "<h2>" + esc(title) + "</h2><p>" + esc(message) + "</p>" +
+      '<div class="modal-actions">' +
+      '<button type="button" class="secondary" data-modal="cancel">Annulla</button>' +
+      '<button type="button" class="' + (danger ? "danger-solid" : "") + '" data-modal="confirm">' +
+      esc(confirmLabel || "Conferma") + "</button></div></div></div>";
+    const overlay = root.firstElementChild;
+    const done = (value) => {
+      document.removeEventListener("keydown", onKey);
+      root.innerHTML = "";
+      resolve(value);
+    };
+    const onKey = (e) => { if (e.key === "Escape") done(false); };
+    document.addEventListener("keydown", onKey);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) done(false);
+      const btn = e.target.closest("[data-modal]");
+      if (btn) done(btn.dataset.modal === "confirm");
+    });
+    const cancel = overlay.querySelector('[data-modal="cancel"]');
+    if (cancel) cancel.focus();
+  });
+}
+function renameDialog(user) {
+  return new Promise((resolve) => {
+    const root = document.getElementById("modal-root");
+    root.innerHTML = '<div class="modal-overlay"><div class="modal-card" role="dialog" aria-modal="true" aria-label="Correggi nome">' +
+      "<h2>Correggi nome</h2>" +
+      "<p>Da ora dovrà accedere con il nome nuovo. La password resta la stessa.</p>" +
+      '<form data-modal-form><label for="rename-first">Nome</label>' +
+      '<input id="rename-first" name="firstName" value="' + esc(user.firstName) + '" required>' +
+      '<label for="rename-last">Cognome</label>' +
+      '<input id="rename-last" name="lastName" value="' + esc(user.lastName) + '" required>' +
+      '<div class="modal-actions">' +
+      '<button type="button" class="secondary" data-modal="cancel">Annulla</button>' +
+      '<button type="submit">Salva nome</button></div></form></div></div>';
+    const overlay = root.firstElementChild;
+    const done = (value) => {
+      document.removeEventListener("keydown", onKey);
+      root.innerHTML = "";
+      resolve(value);
+    };
+    const onKey = (e) => { if (e.key === "Escape") done(null); };
+    document.addEventListener("keydown", onKey);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay || e.target.closest('[data-modal="cancel"]')) done(null);
+    });
+    overlay.querySelector("[data-modal-form]").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const data = new FormData(e.target);
+      done({ firstName: data.get("firstName"), lastName: data.get("lastName") });
+    });
+    const first = overlay.querySelector("#rename-first");
+    if (first) { first.focus(); first.select(); }
+  });
 }
 
 
@@ -1505,14 +1812,18 @@ function processPhotoFile(file) {
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const size = 256;
-      const scale = Math.min(1, size / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(img.width * scale));
-      canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/jpeg", 0.72));
+      let result = "";
+      for (const [size, quality] of [[256, 0.72], [192, 0.62], [160, 0.52], [128, 0.45]]) {
+        const scale = Math.min(1, size / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        result = canvas.toDataURL("image/jpeg", quality);
+        if (result.length < 80000) break;
+      }
+      resolve(result);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Non riesco a leggere questa immagine.")); };
     img.src = url;
@@ -1573,7 +1884,7 @@ async function run(action, successText) {
     if (successText) { showToast("Fatto", successText); Sound.success(); }
     return result;
   } catch (e) {
-    showToast("Attenzione", e.message || "Qualcosa non ha funzionato.");
+    showToast("Attenzione", friendlyError(e));
     Sound.error();
     throw e;
   }
@@ -1587,43 +1898,137 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     try {
-      if (action === "nav") { currentView = btn.dataset.view; render(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+      if (action === "nav") {
+        currentView = btn.dataset.view;
+        render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "add-action") {
+        actionTargetId = id;
+        currentView = "aggiungi-azione";
+        render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "seed-rules") {
+        seedingRulesFor = "";
+        await run(() => store.ensureDefaultRules(), "Regole di esempio create.");
+        render();
+      }
       else if (action === "auth-tab") { authTab = btn.dataset.tab; authError = ""; render(); }
       else if (action === "logout") {
+        const ok = await confirmDialog({
+          title: "Uscire dall'account?",
+          message: "Sei sicuro davvero di voler uscire? Per rientrare servono nome, cognome e password.",
+          confirmLabel: "Sì, esci", danger: true
+        });
+        if (!ok) return;
         profilePhotoDraft = null; authTab = "login"; authError = ""; currentView = "home";
+        peopleFilter = ""; actionTargetId = "";
         await run(() => store.logout());
       }
       else if (action === "delete-registration") {
-        if (confirm("Vuoi eliminare questa registrazione e riprovare?")) await run(() => store.deleteOwnRegistration());
+        const ok = await confirmDialog({
+          title: "Eliminare la registrazione?",
+          message: "Vuoi eliminare questa registrazione e riprovare da capo?",
+          confirmLabel: "Sì, elimina", danger: true
+        });
+        if (ok) await run(() => store.deleteOwnRegistration());
       }
-      else if (action === "approve-user") await run(() => store.setUserStatus(id, "approved"), "Account approvato.");
+      else if (action === "approve-user") {
+        await run(() => store.setUserStatus(id, "approved"), "Account approvato.");
+      }
       else if (action === "reject-user") {
-        if (confirm("Vuoi rifiutare questa registrazione?")) await run(() => store.setUserStatus(id, "rejected"), "Registrazione rifiutata.");
+        const target = userById(id);
+        const ok = await confirmDialog({
+          title: "Rifiutare la registrazione?",
+          message: "Vuoi rifiutare la registrazione di " + (target ? fullName(target) : "questa persona") + "? Non potrà entrare nell'app.",
+          confirmLabel: "Sì, rifiuta", danger: true
+        });
+        if (ok) await run(() => store.setUserStatus(id, "rejected"), "Registrazione rifiutata.");
+      }
+      else if (action === "delete-account") {
+        const target = userById(id);
+        if (!target) return;
+        const ok = await confirmDialog({
+          title: "Eliminare questo account?",
+          message: "Vuoi eliminare per sempre l'account di " + fullName(target) +
+            "? Spariscono profilo, punti, azioni e notifiche di questa persona. " +
+            "Se il nome era di un vero studente, potrà registrarsi di nuovo.",
+          confirmLabel: "Sì, elimina account", danger: true
+        });
+        if (ok) await run(() => store.deleteAccount(id), "Account di " + fullName(target) + " eliminato.");
       }
       else if (action === "decide-action") {
+        if (btn.dataset.decision === "rejected") {
+          const ok = await confirmDialog({
+            title: "Rifiutare l'azione?",
+            message: "Vuoi rifiutare questa azione? I punti non verranno assegnati.",
+            confirmLabel: "Sì, rifiuta", danger: true
+          });
+          if (!ok) return;
+        }
         await run(() => store.decideAction(id, btn.dataset.decision),
           btn.dataset.decision === "approved" ? "Azione approvata, punti aggiornati per tutti." : "Azione rifiutata.");
       }
       else if (action === "delete-rule") {
-        if (confirm("Vuoi eliminare questa regola dal regolamento?")) await run(() => store.deleteRule(id), "Regola eliminata.");
+        const ok = await confirmDialog({
+          title: "Eliminare la regola?",
+          message: "Vuoi eliminare questa regola dal regolamento? Le azioni già approvate restano.",
+          confirmLabel: "Sì, elimina", danger: true
+        });
+        if (ok) await run(() => store.deleteRule(id), "Regola eliminata.");
       }
-      else if (action === "toggle-silence") await run(() => store.toggleSilence(id), "Fatto.");
-      else if (action === "toggle-rep") await run(() => store.toggleClassRep(id), "Fatto.");
+      else if (action === "toggle-silence") {
+        const target = userById(id);
+        if (!target) return;
+        const ok = await confirmDialog({
+          title: target.silenced ? "Riattivare questa persona?" : "Silenziare questa persona?",
+          message: target.silenced
+            ? fullName(target) + " potrà di nuovo aggiungere azioni."
+            : fullName(target) + " non potrà più aggiungere azioni finché non lo riattivi.",
+          confirmLabel: target.silenced ? "Sì, riattiva" : "Sì, silenzia",
+          danger: !target.silenced
+        });
+        if (ok) await run(() => store.toggleSilence(id),
+          target.silenced ? "Persona riattivata." : "Persona silenziata.");
+      }
+      else if (action === "toggle-rep") {
+        const target = userById(id);
+        if (!target) return;
+        const ok = await confirmDialog({
+          title: target.isClassRep ? "Togliere il rappresentante?" : "Nominare rappresentante?",
+          message: target.isClassRep
+            ? "Sei sicuro di togliere " + fullName(target) + " da rappresentante di classe?"
+            : "Sei sicuro di mettere " + fullName(target) + " come rappresentante di classe? Potrà approvare registrazioni e azioni ed eliminare account finti.",
+          confirmLabel: target.isClassRep ? "Sì, togli" : "Sì, nomina",
+          danger: !!target.isClassRep
+        });
+        if (ok) await run(() => store.toggleClassRep(id),
+          target.isClassRep ? "Rappresentante tolto." : "Rappresentante nominato.");
+      }
       else if (action === "rename-user") {
         const target = userById(id);
         if (!target) return;
-        const firstName = prompt("Nome corretto:", target.firstName);
-        if (firstName === null) return;
-        const lastName = prompt("Cognome corretto:", target.lastName);
-        if (lastName === null) return;
-        await run(() => store.renameUser(id, firstName, lastName), "Nome corretto. Ora deve accedere con il nome nuovo.");
+        const values = await renameDialog(target);
+        if (!values) return;
+        await run(() => store.renameUser(id, values.firstName, values.lastName),
+          "Nome corretto. Ora deve accedere con il nome nuovo.");
       }
       else if (action === "delete-group") {
-        if (confirm("Vuoi eliminare questo gruppo? I punti delle persone restano.")) {
-          await run(() => store.deleteGroup(id), "Gruppo eliminato.");
-        }
+        const ok = await confirmDialog({
+          title: "Eliminare il gruppo?",
+          message: "Vuoi eliminare questo gruppo? I punti delle persone restano.",
+          confirmLabel: "Sì, elimina", danger: true
+        });
+        if (ok) await run(() => store.deleteGroup(id), "Gruppo eliminato.");
       }
       else if (action === "remove-photo") {
+        const ok = await confirmDialog({
+          title: "Togliere la foto?",
+          message: "Vuoi togliere la tua foto profilo? Si vedranno le tue iniziali.",
+          confirmLabel: "Sì, togli foto", danger: true
+        });
+        if (!ok) return;
         profilePhotoDraft = "";
         await run(() => store.updatePhoto(""), "Foto rimossa.");
         profilePhotoDraft = null;
@@ -1646,6 +2051,13 @@ function bindEvents() {
         }
       }
     } catch (e) { /* messaggio già mostrato */ }
+  });
+
+  document.addEventListener("input", (event) => {
+    if (event.target && event.target.id === "people-search") {
+      peopleFilter = event.target.value;
+      render();
+    }
   });
 
   document.addEventListener("change", async (event) => {
@@ -1696,8 +2108,10 @@ function bindEvents() {
         form.reset();
       } else if (kind === "report-action") {
         await run(() => store.reportAction(data.get("targetId"), data.get("ruleId"), data.get("note")),
-          "Segnalazione inviata: un rappresentante deve approvarla.");
+          "Azione inviata: un rappresentante deve approvarla.");
         form.reset();
+        currentView = "persone";
+        render();
       } else if (kind === "create-group") {
         await run(() => store.createGroup(data.get("name")), "Gruppo creato. Ora assegna le persone.");
         form.reset();
@@ -1723,10 +2137,10 @@ function bindEvents() {
       }
     } catch (e) {
       if (kind === "login" || kind === "register") {
-        authError = e.message;
+        authError = friendlyError(e);
         render();
       } else {
-        showToast("Attenzione", e.message || "Qualcosa non ha funzionato.");
+        showToast("Attenzione", friendlyError(e));
       }
       Sound.error();
     }
@@ -1737,8 +2151,17 @@ function bindEvents() {
 function initApp() {
   try { Sound.enabled = localStorage.getItem(SOUND_KEY) !== "0"; } catch (e) {}
   const config = (typeof window !== "undefined" && window.APP_CONFIG && window.APP_CONFIG.firebaseConfig) || {};
-  const firebaseReady = !!(config.apiKey && config.projectId &&
+  const configReady = !!(config.apiKey && config.projectId);
+  const firebaseReady = !!(configReady &&
     typeof firebase !== "undefined" && firebase.initializeApp);
+  if (configReady && !firebaseReady) {
+    document.getElementById("app").innerHTML =
+      '<section class="card center-card center"><h1>Connessione non riuscita</h1>' +
+      '<p class="muted">Non riesco a caricare l\'app. Controlla internet e riprova.</p>' +
+      '<div class="actions-row" style="justify-content:center">' +
+      '<button type="button" onclick="location.reload()">Riprova</button></div></section>';
+    return;
+  }
   store = firebaseReady ? new FirebaseStore(config) : new LocalStore(window.localStorage);
   bindEvents();
   store.onState((state) => {
@@ -1762,6 +2185,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     slugifyName, fullName, validateRulePoints, computePoints, groupPoints,
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
-    isRepUser, notificationRelevant, LocalStore, emptyDemoData, ADMIN_SLUG
+    isRepUser, canDeleteAccount, canSilenceUser, friendlyError,
+    notificationRelevant, LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }

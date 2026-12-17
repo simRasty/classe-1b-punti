@@ -21,22 +21,33 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
 - Le nuove registrazioni restano in attesa: gli studenti vengono
   approvati dai rappresentanti di classe o da Simone; il professore
   o la professoressa viene approvato solo da Simone.
-- Sezioni per gli studenti: Punti, Azioni, Classifiche, Regolamento,
-  Cronologia, Persone (con chi è online), Gruppi, Notifiche e Profilo.
-  I rappresentanti hanno anche la sezione Gestione.
-- Il professore / la professoressa vede solo Regolamento e Classifiche
-  (più il proprio Profilo per foto e password): non può modificare nulla.
+- Navigazione breve per gli studenti: Home, Persone, Classifica, Altro.
+  In Altro stanno Regole, Gruppi, Cronologia e Notifiche; i rappresentanti
+  hanno anche Gestione. Il profilo si apre toccando la propria foto
+  in alto a destra.
+- Il professore / la professoressa vede solo Classifica e Regole
+  (più il proprio profilo toccando la foto in alto a destra):
+  non può modificare nulla.
 - Regolamento con regole positive e negative, da -15 a +15 punti.
   Le regole le creano solo i rappresentanti e compaiono subito per tutti.
-- Qualsiasi studente può segnalare l'azione di un compagno scegliendo
+- Qualsiasi studente può aggiungere un'azione a un compagno dalla lista
+  Persone, con il tasto **+ Azione** a fianco del suo nome, scegliendo
   la regola da una lista divisa in positive e negative. I punti vengono
   assegnati solo se un rappresentante approva; poi l'azione entra nella
   cronologia e aggiorna punti della persona e del gruppo per tutti,
   in tempo reale, con notifica e suono.
-- I rappresentanti possono silenziare chi spamma segnalazioni o segnala
-  cose non vere: un utente silenziato non può segnalare azioni.
-- Animazioni e suoni soddisfacenti, pulsanti che si ingrandiscono
-  al tocco o al passaggio del mouse. Niente emoji.
+- I rappresentanti possono silenziare chi spamma o segnala cose non vere:
+  un utente silenziato non può aggiungere azioni. Possono anche eliminare
+  account studente finti o sbagliati da Gestione (non altri rappresentanti,
+  non il professore, mai l'amministratore); Simone può eliminare chiunque
+  tranne se stesso. L'eliminazione rimuove profilo, punti, azioni,
+  notifiche e appartenenza ai gruppi, e il nome torna libero: se era
+  impersonato, il vero studente può registrarsi di nuovo.
+- Le azioni importanti (uscire, rifiutare, silenziare, nominare o togliere
+  un rappresentante, eliminare) chiedono sempre conferma.
+- Ogni sezione ha un colore proprio e la voce attiva in basso è evidente,
+  così si capisce subito dove si è. Animazioni morbide, suoni sobri,
+  niente emoji.
 
 ## Due modalità
 
@@ -135,11 +146,12 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
    agli altri.
 2. Poi condividi il link con i compagni e con il professore.
    Ognuno si registra e tu (o i rappresentanti) approvi gli account
-   dalla sezione **Gestione**.
+   da **Altro** > **Gestione**.
 3. Crea i gruppi dalla sezione **Gruppi**, assegna le persone
    e nomina il rappresentante di ogni gruppo.
-4. Aggiungi le prime regole al regolamento: ci sono già quattro
-   regole di esempio, puoi eliminarle da amministratore.
+4. Le prime quattro regole di esempio vengono create da sole quando
+   un rappresentante entra e non ci sono ancora regole. Puoi aggiungerne
+   altre da **Altro** > **Regole** ed eliminarle da amministratore.
 
 ## Limiti onesti (da sapere)
 
@@ -150,16 +162,21 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
   non entra finché un rappresentante non lo approva, e chi spamma
   può essere silenziato. Non fidatevi di chi promette un limite per IP
   su una pagina statica.
-- **Password dimenticata:** l'app usa un'email interna derivata da
-  nome e cognome (l'utente vede solo nome e cognome), quindi non
-  esiste una vera casella email a cui mandare il recupero password.
-  Se qualcuno dimentica la password, Simone deve eliminare il suo
-  account da Firebase Console > Authentication (e il suo documento
-  in Firestore > `users`, più la voce in `usernames`), poi la persona
-  si registra di nuovo e va riapprovata. I punti legati al vecchio
-  account andrebbero persi: meglio scegliere una password ricordabile.
+- **Password dimenticata:** l'app usa un'email interna univoca
+  (l'utente vede solo nome e cognome), quindi non esiste una vera
+  casella email a cui mandare il recupero password. Se qualcuno
+  dimentica la password, un rappresentante o Simone elimina il suo
+  account da **Altro** > **Gestione**, poi la persona si registra
+  di nuovo e va riapprovata. I punti legati al vecchio account
+  andrebbero persi: meglio scegliere una password ricordabile.
   Da dentro l'app, invece, ognuno può cambiare la propria password
-  dal Profilo conoscendo quella attuale.
+  dal profilo (foto in alto a destra) conoscendo quella attuale.
+- **Account eliminati:** dal browser non si può cancellare l'account
+  di accesso Firebase Auth di un'altra persona. Resta senza profilo e
+  l'app gli impedisce di rientrare; siccome le nuove registrazioni
+  usano email interne univoche, il nome torna libero per il vero
+  studente. Solo Simone, dalla console Firebase, può rimuovere anche
+  quel residuo in Authentication, ma non è necessario per l'app.
 - **Notifiche:** arrivano subito dentro l'app, con suono. Le notifiche
   del telefono/computer fuori dall'app funzionano solo se l'utente le
   attiva dal pulsante in Notifiche e il browser le supporta; su alcuni
