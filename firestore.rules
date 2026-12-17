@@ -241,7 +241,6 @@ service cloud.firestore {
           'createdAt', 'decidedBy', 'decidedByName', 'decidedAt'
         ])
         && request.resource.data.reporterId == request.auth.uid
-        && request.resource.data.targetId != request.auth.uid
         && request.resource.data.status == 'pending'
         && request.resource.data.decidedBy == null
         && request.resource.data.note is string
@@ -257,11 +256,14 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.resource.data.targetId))
         && get(/databases/$(database)/documents/users/$(request.resource.data.targetId)).data.status == 'approved'
         && get(/databases/$(database)/documents/users/$(request.resource.data.targetId)).data.role == 'student';
-      // Solo un rappresentante approva o rifiuta, una sola volta.
+      // Solo un rappresentante approva, rifiuta o segna come doppione,
+      // una sola volta. Chi ha segnalato non puo' decidere la propria
+      // segnalazione: deve farlo un altro rappresentante.
       allow update: if isRep()
         && resource.data.status == 'pending'
+        && resource.data.reporterId != request.auth.uid
         && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
-        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.status in ['approved', 'rejected', 'duplicate']
         && request.resource.data.decidedBy == request.auth.uid;
       // Pulizia quando un account viene eliminato (o il proprio, se rifiutato).
       allow delete: if isAdmin()

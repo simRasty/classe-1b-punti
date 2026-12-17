@@ -30,12 +30,18 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   non può modificare nulla.
 - Regolamento con regole positive e negative, da -15 a +15 punti.
   Le regole le creano solo i rappresentanti e compaiono subito per tutti.
-- Qualsiasi studente può aggiungere un'azione a un compagno dalla lista
-  Persone, con il tasto **+ Azione** a fianco del suo nome, scegliendo
+- Qualsiasi studente può aggiungere un'azione a un compagno o a se stesso
+  dalla lista Persone, con il tasto **+ Azione** a fianco del nome, scegliendo
   la regola da una lista divisa in positive e negative. I punti vengono
-  assegnati solo se un rappresentante approva; poi l'azione entra nella
-  cronologia e aggiorna punti della persona e del gruppo per tutti,
-  in tempo reale, con notifica e suono.
+  assegnati solo se un rappresentante approva; chi ha segnalato non può
+  approvare o rifiutare la propria segnalazione, deve farlo un altro
+  rappresentante. Se nella stessa giornata arrivano segnalazioni uguali
+  (stessa persona e stessa regola), le approvazioni le raggruppano come
+  possibile doppione: si può approvarne una sola (le altre restano in
+  cronologia come doppioni, senza punti), approvarle tutte se è successo
+  più volte, o rifiutarle. Poi l'azione entra nella cronologia e aggiorna
+  punti della persona e del gruppo per tutti, in tempo reale, con notifica
+  e suono.
 - I rappresentanti possono silenziare chi spamma o segnala cose non vere:
   un utente silenziato non può aggiungere azioni. Possono anche eliminare
   account studente finti o sbagliati da Gestione (non altri rappresentanti,

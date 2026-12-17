@@ -99,6 +99,49 @@ function canApproveUser(actor, target) {
   if (target.role === "teacher") return isAdminUser(actor);
   return isRepUser(actor);
 }
+function localDayKey(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0");
+}
+function sameLocalDay(a, b) {
+  return !!a && !!b && localDayKey(a) === localDayKey(b);
+}
+function fmtTime(ts) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+}
+function canDecideAction(actor, action) {
+  return !!(isRepUser(actor) && action && action.status === "pending" &&
+    action.reporterId !== actor.id);
+}
+function duplicateActionKey(action) {
+  return [action.targetId, action.ruleId, localDayKey(action.createdAt)].join("|");
+}
+function groupPendingActions(actions) {
+  const pending = (actions || []).filter((a) => a.status === "pending")
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const byKey = new Map();
+  pending.forEach((action) => {
+    const key = duplicateActionKey(action);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(action);
+  });
+  return Array.from(byKey.entries()).map(([key, group]) => ({
+    key, actions: group, isDuplicateGroup: group.length > 1
+  })).sort((a, b) => a.actions[0].createdAt - b.actions[0].createdAt);
+}
+function approvedSameDayAction(action, actions) {
+  if (!action) return null;
+  const candidates = (actions || []).filter((a) =>
+    a.id !== action.id && a.status === "approved" &&
+    a.targetId === action.targetId && a.ruleId === action.ruleId &&
+    (sameLocalDay(action.createdAt, a.createdAt) ||
+      sameLocalDay(action.createdAt, a.decidedAt)));
+  candidates.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
+  return candidates[0] || null;
+}
 function validateRulePoints(points) {
   return Number.isInteger(points) && points !== 0 && points >= -15 && points <= 15;
 }
@@ -275,7 +318,7 @@ class LocalStore {
     this.data.users.push(user);
     if (!isAdmin) {
       this.notify(role === "teacher" ? "admin" : "reps",
-        fullName(user) + (role === "teacher" ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
+        fullName(user) + (role === "teacher" ? " si è registrato come professore/professoressa e aspetta l'approvazione di un rappresentante di classe."
           : " si è registrato e aspetta di essere approvato."), user.id);
     }
     this.sessionUserId = user.id;
@@ -331,7 +374,7 @@ class LocalStore {
   }
   async ensureDefaultRules() {
     const me = this.requireMe();
-    if (!isRepUser(me)) throw new Error("Solo Simone o un rappresentante può creare le regole di esempio.");
+    if (!isRepUser(me)) throw new Error("Solo un rappresentante di classe può creare le regole di esempio.");
     const now = Date.now();
     const titles = new Set(this.data.rules.map((r) => r.title.trim().toLowerCase()));
     DEFAULT_RULES.forEach((r) => {
@@ -385,7 +428,7 @@ class LocalStore {
     }
     target.isClassRep = !target.isClassRep;
     this.notify("user", target.isClassRep
-      ? "Simone ti ha nominato rappresentante di classe."
+      ? "Sei stato nominato rappresentante di classe."
       : "Non sei più rappresentante di classe.", me.id, target.id);
     this.save(); this.emit();
   }
@@ -442,7 +485,6 @@ class LocalStore {
     const target = this.data.users.find((u) => u.id === targetId);
     const rule = this.data.rules.find((r) => r.id === ruleId);
     if (!target || target.status !== "approved" || target.role !== "student") throw new Error("Scegli un compagno valido.");
-    if (target.id === me.id) throw new Error("Non puoi segnalare un'azione per te stesso.");
     if (!rule) throw new Error("Scegli una regola dal regolamento.");
     const action = {
       id: uid(), reporterId: me.id, reporterName: fullName(me),
@@ -462,14 +504,61 @@ class LocalStore {
     if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
     const action = this.data.actions.find((a) => a.id === actionId);
     if (!action || action.status !== "pending") throw new Error("Questa azione non è più in attesa.");
+    if (action.reporterId === me.id) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te.");
+    }
+    if (!["approved", "rejected", "duplicate"].includes(decision)) {
+      throw new Error("Decisione non valida.");
+    }
     action.status = decision;
     action.decidedBy = me.id; action.decidedByName = fullName(me); action.decidedAt = Date.now();
     if (decision === "approved") {
       this.notify("all", action.reporterName + " ha segnalato un'azione per " + action.targetName +
         ": " + action.ruleTitle + " (" + fmtPoints(action.points) + " punti). Approvata.", me.id);
+    } else if (decision === "duplicate") {
+      this.notify("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+        ") è stata segnata come doppione: nessun punto in più.", me.id, action.reporterId);
     } else {
       this.notify("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle + ") non è stata approvata.", me.id, action.reporterId);
     }
+    this.save(); this.emit();
+  }
+  async decideActionGroup(actionIds, decision) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
+    const ids = Array.from(new Set(actionIds || []));
+    const actions = ids.map((id) => this.data.actions.find((a) => a.id === id));
+    if (actions.length < 2 || actions.some((a) => !a || a.status !== "pending")) {
+      throw new Error("Queste azioni non sono più tutte in attesa.");
+    }
+    if (actions.some((a) => a.reporterId === me.id)) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te.");
+    }
+    if (new Set(actions.map(duplicateActionKey)).size !== 1) {
+      throw new Error("Queste azioni non sono possibili doppioni della stessa giornata.");
+    }
+    if (!["one", "all", "rejected"].includes(decision)) throw new Error("Decisione non valida.");
+    const sorted = actions.slice().sort((a, b) => a.createdAt - b.createdAt);
+    const now = Date.now();
+    sorted.forEach((action, index) => {
+      action.status = decision === "rejected" ? "rejected"
+        : decision === "all" || index === 0 ? "approved" : "duplicate";
+      action.decidedBy = me.id; action.decidedByName = fullName(me); action.decidedAt = now;
+    });
+    const first = sorted[0];
+    const approvedCount = sorted.filter((a) => a.status === "approved").length;
+    if (approvedCount) {
+      this.notify("all", first.targetName + " — " + first.ruleTitle + " (" +
+        fmtPoints(first.points) + " punti). " +
+        (approvedCount === 1 ? "Approvata una volta." : "Approvata " + approvedCount + " volte."), me.id);
+    }
+    sorted.filter((a) => a.status !== "approved").forEach((action) => {
+      this.notify("user", action.status === "duplicate"
+        ? "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+          ") è stata segnata come doppione: nessun punto in più."
+        : "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+          ") non è stata approvata.", me.id, action.reporterId);
+    });
     this.save(); this.emit();
   }
   async createGroup(name) {
@@ -633,7 +722,7 @@ class FirebaseStore {
     } else {
       await this.notifySafe(role === "teacher" ? "admin" : "reps",
         firstName + " " + lastName + (role === "teacher"
-          ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
+          ? " si è registrato come professore/professoressa e aspetta l'approvazione di un rappresentante di classe."
           : " si è registrato e aspetta di essere approvato."), uid);
     }
     this.meDoc = Object.assign({ id: uid }, userDoc);
@@ -850,18 +939,18 @@ class FirebaseStore {
     if (!target) throw new Error("Account non trovato.");
     if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
     try { await this.deleteAccountData(target); }
-    catch (e) { throw operationError(e, "Account non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
+    catch (e) { throw operationError(e, "Account non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
   }
   async ensureDefaultRules() {
     const me = this.requireMe();
-    if (!isRepUser(me)) throw new Error("Solo Simone o un rappresentante può creare le regole di esempio.");
+    if (!isRepUser(me)) throw new Error("Solo un rappresentante di classe può creare le regole di esempio.");
     let snap;
     try {
       // Lettura fresca dal database: non dipendere dall'elenco in memoria,
       // che potrebbe non essere ancora arrivato o essere rimasto vuoto.
       snap = await this.db.collection("rules").get();
     } catch (e) {
-      throw operationError(e, "Non riesco a leggere le regole dal database. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+      throw operationError(e, "Non riesco a leggere le regole dal database. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
     const existingIds = new Set(snap.docs.map((d) => d.id));
     const existingTitles = new Set(snap.docs.map((d) =>
@@ -882,7 +971,7 @@ class FirebaseStore {
     try {
       await batch.commit();
     } catch (e) {
-      throw operationError(e, "Regole di esempio non create: il database ha rifiutato la scrittura. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+      throw operationError(e, "Regole di esempio non create: il database ha rifiutato la scrittura. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
     return true;
   }
@@ -909,7 +998,7 @@ class FirebaseStore {
     const target = this.collections.users.find((u) => u.id === userId);
     if (!canApproveUser(me, target)) throw new Error("Non hai il permesso di approvare questa persona.");
     try { await this.db.collection("users").doc(userId).update({ status }); }
-    catch (e) { throw operationError(e, "Approvazione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
+    catch (e) { throw operationError(e, "Approvazione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
     await this.notifySafe("user", status === "approved"
       ? "Il tuo account è stato approvato. Benvenuto in Classe 1B!"
       : "La tua registrazione non è stata approvata.", me.id, userId);
@@ -924,7 +1013,7 @@ class FirebaseStore {
     try { await this.db.collection("users").doc(userId).update({ isClassRep: !target.isClassRep }); }
     catch (e) { throw operationError(e, "Rappresentante non aggiornato: il database ha rifiutato la modifica. Solo Simone può nominare o togliere i rappresentanti."); }
     await this.notifySafe("user", !target.isClassRep
-      ? "Simone ti ha nominato rappresentante di classe."
+      ? "Sei stato nominato rappresentante di classe."
       : "Non sei più rappresentante di classe.", me.id, userId);
   }
   async toggleSilence(userId) {
@@ -932,7 +1021,7 @@ class FirebaseStore {
     const target = this.collections.users.find((u) => u.id === userId);
     if (!canSilenceUser(me, target)) throw new Error("Non hai il permesso di silenziare questa persona.");
     try { await this.db.collection("users").doc(userId).update({ silenced: !target.silenced }); }
-    catch (e) { throw operationError(e, "Silenziamento non salvato: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
+    catch (e) { throw operationError(e, "Silenziamento non salvato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
     await this.notifySafe("user", !target.silenced
       ? "Sei stato silenziato: per ora non puoi segnalare azioni."
       : "Puoi di nuovo segnalare azioni.", me.id, userId);
@@ -977,7 +1066,7 @@ class FirebaseStore {
         title, points, createdBy: me.id, createdByName: fullName(me), createdAt: Date.now()
       });
     } catch (e) {
-      throw operationError(e, "Regola non aggiunta: il database ha rifiutato la scrittura. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+      throw operationError(e, "Regola non aggiunta: il database ha rifiutato la scrittura. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
     await this.notifySafe("all", "Nuova regola nel regolamento: " + title + " (" + fmtPoints(points) + " punti).", me.id);
     return { id: ref.id, title, points };
@@ -995,7 +1084,6 @@ class FirebaseStore {
     const target = this.collections.users.find((u) => u.id === targetId);
     const rule = this.collections.rules.find((r) => r.id === ruleId);
     if (!target || target.status !== "approved" || target.role !== "student") throw new Error("Scegli un compagno valido.");
-    if (target.id === me.id) throw new Error("Non puoi segnalare un'azione per te stesso.");
     if (!rule) throw new Error("Scegli una regola dal regolamento.");
     let ref;
     try { ref = await this.db.collection("actions").add({
@@ -1016,18 +1104,75 @@ class FirebaseStore {
     if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
     const action = this.collections.actions.find((a) => a.id === actionId);
     if (!action || action.status !== "pending") throw new Error("Questa azione non è più in attesa.");
+    if (action.reporterId === me.id) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te.");
+    }
+    if (!["approved", "rejected", "duplicate"].includes(decision)) {
+      throw new Error("Decisione non valida.");
+    }
     try {
       await this.db.collection("actions").doc(actionId).update({
         status: decision, decidedBy: me.id, decidedByName: fullName(me), decidedAt: Date.now()
       });
     } catch (e) {
-      throw operationError(e, "Decisione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+      throw operationError(e, "Decisione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
     if (decision === "approved") {
       await this.notifySafe("all", action.reporterName + " ha segnalato un'azione per " + action.targetName +
         ": " + action.ruleTitle + " (" + fmtPoints(action.points) + " punti). Approvata.", me.id);
+    } else if (decision === "duplicate") {
+      await this.notifySafe("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+        ") è stata segnata come doppione: nessun punto in più.", me.id, action.reporterId);
     } else {
       await this.notifySafe("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle + ") non è stata approvata.", me.id, action.reporterId);
+    }
+  }
+  async decideActionGroup(actionIds, decision) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
+    const ids = Array.from(new Set(actionIds || []));
+    const actions = ids.map((id) => this.collections.actions.find((a) => a.id === id));
+    if (actions.length < 2 || actions.some((a) => !a || a.status !== "pending")) {
+      throw new Error("Queste azioni non sono più tutte in attesa.");
+    }
+    if (actions.some((a) => a.reporterId === me.id)) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te.");
+    }
+    if (new Set(actions.map(duplicateActionKey)).size !== 1) {
+      throw new Error("Queste azioni non sono possibili doppioni della stessa giornata.");
+    }
+    if (!["one", "all", "rejected"].includes(decision)) throw new Error("Decisione non valida.");
+    const sorted = actions.slice().sort((a, b) => a.createdAt - b.createdAt);
+    const now = Date.now();
+    const statuses = sorted.map((action, index) =>
+      decision === "rejected" ? "rejected"
+        : decision === "all" || index === 0 ? "approved" : "duplicate");
+    const batch = this.db.batch();
+    sorted.forEach((action, index) => {
+      batch.update(this.db.collection("actions").doc(action.id), {
+        status: statuses[index], decidedBy: me.id,
+        decidedByName: fullName(me), decidedAt: now
+      });
+    });
+    try { await batch.commit(); }
+    catch (e) {
+      throw operationError(e, "Decisione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+    const first = sorted[0];
+    const approvedCount = statuses.filter((status) => status === "approved").length;
+    if (approvedCount) {
+      await this.notifySafe("all", first.targetName + " — " + first.ruleTitle + " (" +
+        fmtPoints(first.points) + " punti). " +
+        (approvedCount === 1 ? "Approvata una volta." : "Approvata " + approvedCount + " volte."), me.id);
+    }
+    for (let i = 0; i < sorted.length; i++) {
+      if (statuses[i] === "approved") continue;
+      const action = sorted[i];
+      await this.notifySafe("user", statuses[i] === "duplicate"
+        ? "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+          ") è stata segnata come doppione: nessun punto in più."
+        : "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle +
+          ") non è stata approvata.", me.id, action.reporterId);
     }
   }
   async createGroup(name) {
@@ -1055,7 +1200,7 @@ class FirebaseStore {
       const cleanName = String(name || "").trim();
       if (!cleanName) throw new Error("Il nome del gruppo non può essere vuoto.");
       try { await this.db.collection("groups").doc(groupId).update({ name: cleanName }); }
-      catch (e) { throw operationError(e, "Nome del gruppo non cambiato: il database ha rifiutato la modifica. Può cambiarlo solo Simone o il rappresentante del gruppo."); }
+      catch (e) { throw operationError(e, "Nome del gruppo non cambiato: il database ha rifiutato la modifica. Può cambiarlo solo l'amministratore o il rappresentante del gruppo."); }
       return;
     }
     const batch = this.db.batch();
@@ -1357,7 +1502,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=5" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=7" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1412,7 +1557,7 @@ function waitingView() {
       '<div class="waiting-icon">' + ICONS.attesa + "</div>" +
       "<h1>Registrazione non approvata</h1>" +
       '<p class="muted">Ciao ' + esc(fullName(me)) + ", la tua registrazione non è stata approvata. " +
-      "Parlane con Simone o con un rappresentante di classe.</p>" +
+      "Parlane con un rappresentante di classe.</p>" +
       '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button>' +
       '<button type="button" class="danger" data-action="delete-registration">Elimina e riprova</button></div></section>';
   }
@@ -1444,7 +1589,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=5" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=7" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1455,7 +1600,7 @@ function homeView() {
     '<div class="row-sub wrap-sub">' + (myGroup
       ? esc(myGroup.name) + ": " + groupPoints(myGroup, points) + " punti" +
         (myGroupRank ? " · " + myGroupRank + "° gruppo" : "")
-      : "Non sei ancora in un gruppo. Li crea Simone.") + "</div>" +
+      : "Non sei ancora in un gruppo. Li crea un rappresentante di classe.") + "</div>" +
     "</div></section>";
   if (isRepUser(S.me) && toApprove > 0) {
     html += '<button type="button" class="alert-row" data-action="nav" data-view="gestione">' +
@@ -1476,13 +1621,19 @@ function homeView() {
 }
 function actionRow(a) {
   const target = userById(a.targetId);
+  const isDuplicate = a.status === "duplicate";
+  const decidedText = isDuplicate
+    ? " · segnata come doppione" + (a.decidedByName ? " da " + esc(a.decidedByName) : "") +
+      " · nessun punto"
+    : (a.decidedByName ? " · approvata da " + esc(a.decidedByName) : "");
   return '<div class="row-item">' + avatarHtml(target || { firstName: a.targetName, lastName: "" }, "small-av", false) +
     '<div class="row-main"><div class="row-title"><span class="name-text">' +
-    esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
-    '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) +
-    (a.decidedByName ? " · approvata da " + esc(a.decidedByName) : "") +
+    esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span>" +
+    (isDuplicate ? '<span class="tag gold">Doppione</span>' : "") + "</div>" +
+    '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + decidedText +
     " · " + fmtDate(a.decidedAt || a.createdAt) +
-    (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" + pointsPill(a.points) + "</div>";
+    (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" +
+    (isDuplicate ? '<span class="points-pill duplicate">0 punti</span>' : pointsPill(a.points)) + "</div>";
 }
 function personeView() {
   const points = computePoints(S.users, S.actions);
@@ -1499,7 +1650,7 @@ function personeView() {
     now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
   let html = screenHead("persone", "Persone",
     onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.") +
-    " Tocca + Azione a fianco di un compagno.");
+    " Tocca + Azione a fianco di un compagno o di te stesso.");
   html += '<div class="search-box"><input id="people-search" type="search" placeholder="Cerca una persona" ' +
     'aria-label="Cerca una persona" value="' + esc(peopleFilter) + '"></div>';
   html += '<section class="card">';
@@ -1509,7 +1660,7 @@ function personeView() {
     html += '<div class="list">' + people.map((u) => {
       const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
       const g = groupOfUser(S.groups, u.id);
-      const canAdd = u.role === "student" && u.id !== S.me.id;
+      const canAdd = u.role === "student";
       const sub = [online ? "Online ora" : "Non online", roleLabel(u),
         g ? g.name : ""].filter(Boolean).join(" · ");
       return '<div class="row-item person-row">' + avatarHtml(u, "small-av", true) +
@@ -1529,14 +1680,13 @@ function personeView() {
 function aggiungiAzioneView() {
   const target = userById(actionTargetId);
   let html = backButton("persone", "Persone");
-  html += screenHead("azioni", "Aggiungi azione",
-    "Scegli cosa ha fatto. Un rappresentante approverà prima dei punti.");
+  const isSelf = !!(target && S.me && target.id === S.me.id);
+  html += screenHead("azioni", "Aggiungi azione", isSelf
+    ? "Puoi segnalarla anche per te: un rappresentante dovrà approvarla prima dei punti."
+    : "Scegli cosa ha fatto. Un rappresentante approverà prima dei punti.");
   if (!target || target.status !== "approved" || target.role !== "student") {
     return html + '<section class="card"><div class="empty">Questa persona non è più disponibile. ' +
       'Torna in Persone e scegli un compagno.</div></section>';
-  }
-  if (target.id === S.me.id) {
-    return html + '<section class="card"><div class="empty">Non puoi aggiungere un\'azione a te stesso.</div></section>';
   }
   const points = computePoints(S.users, S.actions);
   html += '<section class="card"><div class="row-item" style="padding:0;border:0">' +
@@ -1592,7 +1742,7 @@ function altroView() {
   html += '<div class="menu-list">' +
     row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
     row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
-    row("cronologia", "Cronologia", "Le azioni approvate e i punti dati o tolti.") +
+    row("cronologia", "Cronologia", "Le azioni approvate, i punti e i doppioni senza punti.") +
     row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
     (isRepUser(S.me)
       ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
@@ -1676,30 +1826,75 @@ function ruleFormCard() {
     '<div class="actions-row"><button type="submit">Aggiungi alle regole</button></div></form></div></details>';
 }
 function pendingActionsCard() {
-  const pending = S.actions.filter((a) => a.status === "pending")
-    .sort((a, b) => a.createdAt - b.createdAt);
+  const pending = S.actions.filter((a) => a.status === "pending");
+  const entries = groupPendingActions(S.actions);
   let html = '<section class="card"><h2>Azioni da approvare (' + pending.length + ")</h2>";
   if (!pending.length) {
     html += '<div class="empty">Nessuna azione in attesa. Tutto a posto.</div>';
   } else {
-    html += '<div class="list">' + pending.map((a) =>
-      '<div class="row-item manage-row"><div class="row-main">' +
-      '<div class="row-title"><span class="name-text">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
-      '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
-      (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" + pointsPill(a.points) +
-      '<div class="inline-actions" style="padding-left:0">' +
-      '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
-      '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>' +
-      "</div></div>").join("") + "</div>";
+    html += '<div class="list">' + entries.map((entry) => {
+      const actions = entry.actions;
+      const first = actions[0];
+      const alreadyApproved = approvedSameDayAction(first, S.actions);
+      const warning = alreadyApproved
+        ? '<div class="warning-box">Già approvata oggi alle ' +
+          fmtTime(alreadyApproved.decidedAt || alreadyApproved.createdAt) +
+          ". Controlla che non sia la stessa cosa segnalata di nuovo.</div>"
+        : "";
+      const ownReport = actions.some((a) => a.reporterId === S.me.id);
+      const ownMessage = ownReport
+        ? '<div class="warning-box">Deve approvarla un altro rappresentante: ' +
+          (entry.isDuplicateGroup
+            ? "hai segnalato tu una di queste azioni."
+            : "hai segnalato tu questa azione.") + "</div>"
+        : "";
+      if (entry.isDuplicateGroup) {
+        const ids = actions.map((a) => a.id).join(",");
+        const approveAllLabel = actions.length === 2 ? "Approva entrambe" : "Approva tutte";
+        return '<div class="duplicate-card">' +
+          '<div class="section-title"><h3>Possibile doppione</h3>' + pointsPill(first.points) + "</div>" +
+          '<div class="row-title wrap-title">' + esc(first.targetName) + " — " +
+          esc(first.ruleTitle) + "</div>" +
+          '<p class="muted small">Stessa persona e stessa regola, segnalata ' + actions.length +
+          " volte oggi. Se è successa una volta sola approva una sola segnalazione; " +
+          "se è successa più volte approvale tutte.</p>" +
+          '<div class="duplicate-list">' + actions.map((a) =>
+            '<div class="duplicate-report"><strong>' + esc(a.reporterName) + "</strong> · " +
+            fmtTime(a.createdAt) +
+            (a.note ? '<div class="row-sub wrap-sub">Nota: ' + esc(a.note) + "</div>" : "") +
+            "</div>").join("") + "</div>" +
+          warning + ownMessage +
+          (ownReport ? "" :
+            '<div class="inline-actions duplicate-actions">' +
+            '<button type="button" class="small-btn" data-action="decide-action-group" data-ids="' + ids +
+            '" data-decision="one">Approva una sola</button>' +
+            '<button type="button" class="secondary small-btn" data-action="decide-action-group" data-ids="' + ids +
+            '" data-decision="all">' + approveAllLabel + "</button>" +
+            '<button type="button" class="danger small-btn" data-action="decide-action-group" data-ids="' + ids +
+            '" data-decision="rejected">Rifiuta</button></div>') +
+          "</div>";
+      }
+      const a = first;
+      return '<div class="row-item manage-row"><div class="row-main">' +
+        '<div class="row-title"><span class="name-text">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
+        '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
+        (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div>" + warning + ownMessage + "</div>" +
+        pointsPill(a.points) +
+        (ownReport ? "" :
+          '<div class="inline-actions" style="padding-left:0">' +
+          '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
+          '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>' +
+          "</div>") + "</div>";
+    }).join("") + "</div>";
   }
   return html + "</section>";
 }
 function cronologiaView() {
   const students = approvedStudents();
-  let list = S.actions.filter((a) => a.status === "approved");
+  let list = S.actions.filter((a) => a.status === "approved" || a.status === "duplicate");
   if (historyFilter) list = list.filter((a) => a.targetId === historyFilter);
   list = list.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
-  return screenHead("cronologia", "Cronologia", "Le azioni approvate, con i punti assegnati o tolti.") +
+  return screenHead("cronologia", "Cronologia", "Le azioni approvate, i punti assegnati o tolti e i doppioni senza punti.") +
     '<section class="card"><label for="history-filter" style="margin-top:0">Mostra solo le azioni di</label>' +
     '<select id="history-filter" data-change="history-filter">' +
     '<option value="">Tutta la classe</option>' +
@@ -1707,13 +1902,13 @@ function cronologiaView() {
       esc(fullName(u)) + "</option>").join("") + "</select></section>" +
     '<section class="card">' +
     (list.length ? '<div class="list">' + list.map(actionRow).join("") + "</div>"
-      : '<div class="empty">Nessuna azione approvata da mostrare.</div>') + "</section>";
+      : '<div class="empty">Nessuna azione approvata o doppione da mostrare.</div>') + "</section>";
 }
 function gruppiView() {
   const points = computePoints(S.users, S.actions);
   const ranking = rankGroups(S.groups, points);
   let html = screenHead("gruppi", "Gruppi",
-    "Simone crea i gruppi. Il rappresentante di ogni gruppo può cambiarne il nome.");
+    "I rappresentanti di classe creano i gruppi. Il rappresentante di ogni gruppo può cambiarne il nome.");
   if (isAdminUser(S.me)) {
     html += '<details class="card disclosure"><summary>Crea un nuovo gruppo</summary>' +
       '<div class="disclosure-body"><form data-form="create-group">' +
@@ -1838,7 +2033,7 @@ function gestioneView() {
       return '<div class="row-item manage-row">' + avatarHtml(u, "small-av", false) +
         '<div class="row-main">' + nameTitle(u, true) +
         '<div class="row-sub wrap-sub">' + esc(roleLabel(u)) + " · registrato il " + fmtDate(u.createdAt) +
-        (u.role === "teacher" && !isAdminUser(S.me) ? " · può approvarlo solo Simone" : "") + "</div></div>" +
+        (u.role === "teacher" && !isAdminUser(S.me) ? " · può approvarlo un rappresentante di classe" : "") + "</div></div>" +
         (controls.length ? '<div class="inline-actions">' + controls.join("") + "</div>" : "") +
         "</div>";
     }).join("") + "</div>";
@@ -2161,6 +2356,22 @@ function bindEvents() {
         await run(() => store.decideAction(id, btn.dataset.decision),
           btn.dataset.decision === "approved" ? "Azione approvata, punti aggiornati per tutti." : "Azione rifiutata.");
       }
+      else if (action === "decide-action-group") {
+        const ids = (btn.dataset.ids || "").split(",").filter(Boolean);
+        const decision = btn.dataset.decision;
+        if (decision === "rejected") {
+          const ok = await confirmDialog({
+            title: "Rifiutare queste azioni?",
+            message: "Vuoi rifiutare tutte queste segnalazioni? I punti non verranno assegnati.",
+            confirmLabel: "Sì, rifiuta", danger: true
+          });
+          if (!ok) return;
+        }
+        await run(() => store.decideActionGroup(ids, decision),
+          decision === "one" ? "Approvata una sola: le altre sono segnate come doppioni."
+            : decision === "all" ? "Azioni approvate, punti aggiornati per tutti."
+            : "Azioni rifiutate.");
+      }
       else if (action === "delete-rule") {
         const ok = await confirmDialog({
           title: "Eliminare la regola?",
@@ -2378,6 +2589,8 @@ if (typeof module !== "undefined" && module.exports) {
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
     isRepUser, canDeleteAccount, canSilenceUser, friendlyError, registrationError,
     notificationRelevant, operationError, showToast, hideToast,
+    localDayKey, sameLocalDay, fmtTime, canDecideAction, duplicateActionKey,
+    groupPendingActions, approvedSameDayAction,
     LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }
