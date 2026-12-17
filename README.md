@@ -1,0 +1,184 @@
+# Classe 1B - Punti
+
+App della classe per segnare le azioni dei compagni, assegnare punti
+secondo il regolamento e vedere le classifiche dei gruppi e delle persone.
+
+**Ideata e creata da Simone Rusticali.**
+
+Funziona bene sul telefono e anche sul computer. Non servono abbonamenti:
+GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe.
+
+## Cosa fa
+
+- Registrazione con nome, cognome, password, foto profilo facoltativa
+  e scelta Studente oppure Professore/Professoressa.
+  L'accesso viene ricordato sul dispositivo.
+- Simone Rusticali, registrandosi per primo, diventa amministratore.
+  Solo lui può nominare i rappresentanti di classe, creare i gruppi,
+  assegnare le persone ai gruppi, nominare il rappresentante di ogni
+  gruppo e correggere i nomi scritti male. Non può vedere le password
+  degli altri: restano private.
+- Le nuove registrazioni restano in attesa: gli studenti vengono
+  approvati dai rappresentanti di classe o da Simone; il professore
+  o la professoressa viene approvato solo da Simone.
+- Sezioni per gli studenti: Punti, Azioni, Classifiche, Regolamento,
+  Cronologia, Persone (con chi è online), Gruppi, Notifiche e Profilo.
+  I rappresentanti hanno anche la sezione Gestione.
+- Il professore / la professoressa vede solo Regolamento e Classifiche
+  (più il proprio Profilo per foto e password): non può modificare nulla.
+- Regolamento con regole positive e negative, da -15 a +15 punti.
+  Le regole le creano solo i rappresentanti e compaiono subito per tutti.
+- Qualsiasi studente può segnalare l'azione di un compagno scegliendo
+  la regola da una lista divisa in positive e negative. I punti vengono
+  assegnati solo se un rappresentante approva; poi l'azione entra nella
+  cronologia e aggiorna punti della persona e del gruppo per tutti,
+  in tempo reale, con notifica e suono.
+- I rappresentanti possono silenziare chi spamma segnalazioni o segnala
+  cose non vere: un utente silenziato non può segnalare azioni.
+- Animazioni e suoni soddisfacenti, pulsanti che si ingrandiscono
+  al tocco o al passaggio del mouse. Niente emoji.
+
+## Due modalità
+
+### Modalità demo (subito, senza configurare nulla)
+
+Se `config.js` è vuoto, l'app funziona in modalità demo:
+i dati restano salvati **solo sul dispositivo che la apre**
+(nel browser, in localStorage). Serve per provarla:
+registra Simone, esci, registra un compagno, rientra come Simone,
+approvalo, crea regole, gruppi e azioni.
+
+Attenzione: in demo ogni telefono vede solo i propri dati.
+Per la classe vera serve la modalità online qui sotto.
+
+In demo le password non vengono salvate in chiaro:
+viene salvato solo un hash con salt. Resta comunque una demo locale,
+non un sistema di sicurezza vero.
+
+### Modalità online per tutta la classe (Firebase gratuito)
+
+GitHub Pages ospita solo pagine statiche: da solo non può tenere
+account, punti condivisi e aggiornamenti in tempo reale.
+Per quello l'app usa **Firebase** (Authentication + Firestore),
+che ha un piano gratuito adatto a una classe.
+La foto profilo è una piccola immagine compressa salvata nel profilo:
+non serve Firebase Storage, che può richiedere un piano a pagamento.
+
+## Passi per andare online (tutto gratuito)
+
+### 1. Crea il progetto Firebase
+
+1. Vai su https://console.firebase.google.com e accedi con l'account Google.
+2. Premi **Aggiungi progetto**, dagli un nome (esempio: `classe-1b-punti`)
+   e segui i passi. Google Analytics non serve: puoi disattivarlo.
+3. Nella pagina del progetto premi l'icona **Web** (`</>`) per aggiungere
+   un'app Web, dagli un soprannome e registra l'app.
+4. Firebase ti mostra un blocco `firebaseConfig` con dei valori.
+   Copiali dentro `config.js`, al posto delle virgolette vuote.
+   Esempio di come deve diventare (valori inventati):
+
+   ```js
+   window.APP_CONFIG = {
+     firebaseConfig: {
+       apiKey: "AIza...",
+       authDomain: "classe-1b-punti.firebaseapp.com",
+       projectId: "classe-1b-punti",
+       storageBucket: "classe-1b-punti.appspot.com",
+       messagingSenderId: "1234567890",
+       appId: "1:1234567890:web:abcdef"
+     }
+   };
+   ```
+
+   Questi valori non sono password segrete: la protezione dei dati
+   è data dalle regole di sicurezza del passo 3.
+
+### 2. Attiva accesso e database
+
+1. Nel menu di Firebase vai in **Authentication** > **Inizia** >
+   scheda **Sign-in method** > attiva **Email/Password**.
+2. Vai in **Firestore Database** > **Crea database** >
+   scegli la modalità **produzione** e una località europea
+   (esempio: `eur3` o `europe-west`).
+
+### 3. Pubblica le regole di sicurezza
+
+1. In **Firestore Database** apri la scheda **Regole**.
+2. Cancella quello che c'è e incolla tutto il contenuto di
+   `firestore.rules`.
+3. Premi **Pubblica**.
+
+Queste regole fanno rispettare i ruoli anche fuori dall'app:
+solo i rappresentanti creano regole e approvano azioni,
+solo Simone approva il professore, nomina i rappresentanti
+e gestisce i gruppi, e nessuno può leggere le password altrui.
+
+### 4. Metti l'app su GitHub Pages
+
+1. Crea un nuovo repository su GitHub (esempio: `classe-1b-punti`).
+   Può essere pubblico: nel codice non ci sono segreti.
+2. Carica tutti i file di questa cartella nel repository:
+   `index.html`, `style.css`, `app.js`, `config.js`,
+   `sfondo-1b.jpg`, `firestore.rules`, `README.md`.
+   (Da telefono o computer: **Add file** > **Upload files**.)
+3. Nel repository vai in **Settings** > **Pages**,
+   in **Source** scegli **Deploy from a branch**,
+   ramo `main`, cartella `/ (root)`, e salva.
+4. Dopo un minuto circa GitHub mostra il link pubblico,
+   del tipo `https://tuonome.github.io/classe-1b-punti/`.
+
+### 5. Primo accesso di Simone (importante)
+
+1. **Prima di condividere il link con la classe**, apri tu il link
+   e registrati come **Simone Rusticali** con la tua password.
+   Così il tuo account diventa amministratore e resta bloccato
+   agli altri.
+2. Poi condividi il link con i compagni e con il professore.
+   Ognuno si registra e tu (o i rappresentanti) approvi gli account
+   dalla sezione **Gestione**.
+3. Crea i gruppi dalla sezione **Gruppi**, assegna le persone
+   e nomina il rappresentante di ogni gruppo.
+4. Aggiungi le prime regole al regolamento: ci sono già quattro
+   regole di esempio, puoi eliminarle da amministratore.
+
+## Limiti onesti (da sapere)
+
+- **Limite per IP / account multipli:** non è possibile farlo davvero
+  con GitHub Pages e Firebase gratuito, perché serve un server proprio
+  che controlli gli indirizzi IP. Il controllo vero in questa app è
+  l'**approvazione dei rappresentanti**: un account falso o doppio
+  non entra finché un rappresentante non lo approva, e chi spamma
+  può essere silenziato. Non fidatevi di chi promette un limite per IP
+  su una pagina statica.
+- **Password dimenticata:** l'app usa un'email interna derivata da
+  nome e cognome (l'utente vede solo nome e cognome), quindi non
+  esiste una vera casella email a cui mandare il recupero password.
+  Se qualcuno dimentica la password, Simone deve eliminare il suo
+  account da Firebase Console > Authentication (e il suo documento
+  in Firestore > `users`, più la voce in `usernames`), poi la persona
+  si registra di nuovo e va riapprovata. I punti legati al vecchio
+  account andrebbero persi: meglio scegliere una password ricordabile.
+  Da dentro l'app, invece, ognuno può cambiare la propria password
+  dal Profilo conoscendo quella attuale.
+- **Notifiche:** arrivano subito dentro l'app, con suono. Le notifiche
+  del telefono/computer fuori dall'app funzionano solo se l'utente le
+  attiva dal pulsante in Notifiche e il browser le supporta; su alcuni
+  telefoni, con l'app chiusa, possono non arrivare. Non è un sistema
+  di notifiche push professionale (quello richiederebbe un server).
+- **Piano gratuito Firebase:** per una classe è più che sufficiente.
+  Se un giorno i limiti gratuiti venissero superati, Firebase blocca
+  il servizio fino al giorno dopo invece di far pagare a sorpresa,
+  finché non si attiva un piano a pagamento.
+- **Demo locale:** i dati demo restano su un solo dispositivo e
+  spariscono se si cancellano i dati del browser. Non usarla per la
+  classe vera.
+
+## File
+
+- `index.html` — pagina principale
+- `style.css` — aspetto, animazioni, ottimizzazione telefono
+- `app.js` — tutta la logica (demo locale e Firebase online)
+- `config.js` — qui vanno incollati i valori di Firebase
+- `firestore.rules` — regole di sicurezza da pubblicare su Firebase
+- `sfondo-1b.jpg` — immagine di sfondo della classe
+- `README.md` — questo file

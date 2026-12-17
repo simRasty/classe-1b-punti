@@ -1,0 +1,253 @@
+rules_version = '2';
+
+// Regole di sicurezza per Classe 1B - Punti.
+// Da incollare in Firebase Console > Firestore Database > Regole > Pubblica.
+//
+// Idee principali:
+// - Simone Rusticali, registrandosi per primo, diventa amministratore.
+// - Gli studenti in attesa vengono approvati dai rappresentanti o da Simone.
+// - Il professore / la professoressa viene approvato solo da Simone.
+// - Le regole le creano solo i rappresentanti (e Simone), punti da -15 a +15.
+// - Le azioni le segnala qualsiasi studente approvato non silenziato,
+//   ma i punti contano solo dopo l'approvazione di un rappresentante.
+// - Nessuno puo' leggere o modificare le password degli altri:
+//   le password le custodisce Firebase Authentication, non Firestore.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function myDocExists() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isApproved() {
+      return myDocExists() && me().status == 'approved';
+    }
+    function isAdmin() {
+      return isApproved() && me().isAdmin == true;
+    }
+    function isRep() {
+      return isApproved() && (me().isAdmin == true || me().isClassRep == true);
+    }
+    function changedOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+    function validPhoto(photo) {
+      return photo is string && photo.size() < 90000;
+    }
+
+    // Segnaposto: dice se l'amministratore e' gia' stato creato.
+    match /meta/{docId} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if docId == 'app'
+        && signedIn()
+        && request.resource.data.adminUid == request.auth.uid
+        && myDocExists()
+        && me().slug == 'simone.rusticali'
+        && me().isAdmin == true;
+      allow update, delete: if false;
+    }
+
+    // Indice nome.cognome -> account, per accedere con nome e cognome
+    // anche dopo che Simone corregge un nome scritto male.
+    match /usernames/{slug} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && myDocExists()
+        && me().slug == slug
+        && request.resource.data.email == me().email;
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    match /users/{userId} {
+      // Chi e' approvato vede gli utenti della classe (nomi, foto, ruoli).
+      // Chi e' in attesa vede solo il proprio documento.
+      allow get, list: if isApproved()
+        || (signedIn() && request.auth.uid == userId);
+
+      // Registrazione: si nasce "in attesa", tranne Simone per primo.
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'firstName', 'lastName', 'slug', 'email', 'role', 'status',
+          'isAdmin', 'isClassRep', 'silenced', 'photo', 'createdAt', 'lastSeen'
+        ])
+        && request.resource.data.firstName is string
+        && request.resource.data.firstName.size() > 0
+        && request.resource.data.firstName.size() < 60
+        && request.resource.data.lastName is string
+        && request.resource.data.lastName.size() > 0
+        && request.resource.data.lastName.size() < 60
+        && request.resource.data.slug is string
+        && request.resource.data.email is string
+        && request.resource.data.role in ['student', 'teacher']
+        && request.resource.data.silenced == false
+        && validPhoto(request.resource.data.photo)
+        && request.resource.data.createdAt is int
+        && request.resource.data.lastSeen is int
+        && (
+          (
+            request.resource.data.status == 'pending'
+            && request.resource.data.isAdmin == false
+            && request.resource.data.isClassRep == false
+          )
+          ||
+          (
+            request.resource.data.slug == 'simone.rusticali'
+            && request.resource.data.role == 'student'
+            && request.resource.data.status == 'approved'
+            && request.resource.data.isAdmin == true
+            && request.resource.data.isClassRep == true
+            && !exists(/databases/$(database)/documents/meta/app)
+          )
+        );
+
+      allow update: if
+        // Ognuno aggiorna solo la propria foto e la propria presenza online.
+        (
+          signedIn() && request.auth.uid == userId
+          && changedOnly(['photo', 'lastSeen'])
+          && validPhoto(request.resource.data.photo)
+        )
+        // Simone puo' fare tutto sugli account, tranne creare un altro admin
+        // o cambiare l'email interna di accesso.
+        || (
+          isAdmin()
+          && request.resource.data.isAdmin == resource.data.isAdmin
+          && request.resource.data.email == resource.data.email
+          && validPhoto(request.resource.data.photo)
+        )
+        // I rappresentanti approvano/rifiutano gli studenti e silenziano.
+        // Il professore lo approva solo Simone (regola qui sopra).
+        || (
+          isRep()
+          && resource.data.role == 'student'
+          && resource.data.isAdmin == false
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.isAdmin == resource.data.isAdmin
+          && request.resource.data.isClassRep == resource.data.isClassRep
+          && changedOnly(['status', 'silenced'])
+          && request.resource.data.status in ['pending', 'approved', 'rejected']
+        );
+
+      allow delete: if isAdmin() && resource.data.isAdmin == false
+        || (signedIn() && request.auth.uid == userId && resource.data.isAdmin == false);
+    }
+
+    match /rules/{ruleId} {
+      allow get, list: if isApproved();
+      allow create: if isRep()
+        && request.resource.data.keys().hasOnly([
+          'title', 'points', 'createdBy', 'createdByName', 'createdAt'
+        ])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() < 120
+        && request.resource.data.points is int
+        && request.resource.data.points != 0
+        && request.resource.data.points >= -15
+        && request.resource.data.points <= 15
+        && request.resource.data.createdAt is int;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    match /actions/{actionId} {
+      allow get, list: if isApproved();
+      allow create: if isApproved()
+        && me().role == 'student'
+        && me().silenced == false
+        && request.resource.data.keys().hasOnly([
+          'reporterId', 'reporterName', 'targetId', 'targetName',
+          'ruleId', 'ruleTitle', 'points', 'note', 'status',
+          'createdAt', 'decidedBy', 'decidedByName', 'decidedAt'
+        ])
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.targetId != request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.decidedBy == null
+        && request.resource.data.note is string
+        && request.resource.data.note.size() < 300
+        && request.resource.data.createdAt is int
+        // La regola deve esistere davvero, con gli stessi punti e titolo.
+        && exists(/databases/$(database)/documents/rules/$(request.resource.data.ruleId))
+        && get(/databases/$(database)/documents/rules/$(request.resource.data.ruleId)).data.points
+             == request.resource.data.points
+        && get(/databases/$(database)/documents/rules/$(request.resource.data.ruleId)).data.title
+             == request.resource.data.ruleTitle
+        // La persona segnalata deve essere uno studente approvato.
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.targetId))
+        && get(/databases/$(database)/documents/users/$(request.resource.data.targetId)).data.status == 'approved'
+        && get(/databases/$(database)/documents/users/$(request.resource.data.targetId)).data.role == 'student';
+      // Solo un rappresentante approva o rifiuta, una sola volta.
+      allow update: if isRep()
+        && resource.data.status == 'pending'
+        && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.decidedBy == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    match /groups/{groupId} {
+      allow get, list: if isApproved();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'leaderId', 'memberIds', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() < 80
+        && request.resource.data.memberIds is list
+        && request.resource.data.memberIds.size() < 80;
+      allow update: if isAdmin()
+        || (
+          isApproved()
+          && resource.data.leaderId == request.auth.uid
+          && changedOnly(['name'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() < 80
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if isApproved();
+      // Anche chi si e' appena registrato puo' creare la notifica
+      // "nuova registrazione da approvare" per i rappresentanti/Simone.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'audience', 'text', 'createdBy', 'toUserId', 'readBy', 'createdAt'
+        ])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.audience in ['all', 'reps', 'admin', 'user']
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() < 400
+        && request.resource.data.readBy is list
+        && request.resource.data.readBy.size() <= 1
+        && request.resource.data.createdAt is int;
+      // Segnare come letta: si puo' aggiungere solo se stessi a readBy.
+      allow update: if isApproved()
+        && changedOnly(['readBy'])
+        && request.resource.data.readBy.hasAll(resource.data.readBy)
+        && request.resource.data.readBy.size() <= resource.data.readBy.size() + 1;
+      allow delete: if isAdmin();
+    }
+
+    // Tutto il resto e' vietato.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
