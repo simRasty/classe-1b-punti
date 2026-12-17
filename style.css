@@ -22,6 +22,7 @@ body[data-view="altro"],body[data-view="gestione"]{--accent:#475569;--accent-dar
 body[data-view="gruppi"]{--accent:#db2777;--accent-dark:#be185d;--accent-soft:#fde7f1}
 body[data-view="cronologia"]{--accent:#4f46e5;--accent-dark:#4338ca;--accent-soft:#e6e7ff}
 body[data-view="notifiche"]{--accent:#e11d48;--accent-dark:#be123c;--accent-soft:#ffe4ea}
+body[data-view="richieste"]{--accent:#0891b2;--accent-dark:#0e7490;--accent-soft:#cffafe}
 body[data-view="profilo"]{--accent:#0284c7;--accent-dark:#0369a1;--accent-soft:#e0f2fe}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -36,7 +37,7 @@ body{
 }
 .bg{
   position:fixed;inset:-30px;z-index:-2;
-  background:url("sfondo-1b.jpg?v=8") center 22%/cover no-repeat;
+  background:url("sfondo-1b.jpg?v=9") center 22%/cover no-repeat;
   filter:saturate(.92);
   opacity:.42;
 }
@@ -232,7 +233,7 @@ textarea{min-height:68px;resize:vertical}
 .menu-row .m-icon svg{width:20px;height:20px}
 .m-icon.c-regolamento{background:#7c3aed}.m-icon.c-gruppi{background:#db2777}
 .m-icon.c-cronologia{background:#4f46e5}.m-icon.c-notifiche{background:#e11d48}
-.m-icon.c-gestione{background:#475569}
+.m-icon.c-gestione{background:#475569}.m-icon.c-richieste{background:#0891b2}
 .menu-row .m-main{flex:1;min-width:0}
 .menu-row .m-title{display:block;font-size:15px;font-weight:750;line-height:1.25}
 .menu-row .m-desc{display:block;font-size:12.5px;color:var(--muted);line-height:1.35;margin-top:2px}
@@ -441,3 +442,26 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:17px 0}
 }
 .duplicate-actions{justify-content:flex-start;margin-top:10px}
 .points-pill.duplicate{background:#fef3c7;color:#92400e}
+
+
+/* Domande e richieste */
+.request-list{display:flex;flex-direction:column;gap:11px}
+.request-card{
+  border:1.5px solid var(--line);border-radius:16px;background:#fff;
+  padding:13px;min-width:0;
+}
+.request-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+.request-head .row-main{min-width:120px}
+.request-text{
+  margin-top:10px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap;
+}
+.request-reply{
+  margin-top:11px;background:var(--accent-soft);border:1px solid var(--line);
+  border-radius:13px;padding:10px 12px;line-height:1.45;
+}
+.request-reply .request-text{margin-top:4px}
+.request-actions{justify-content:flex-start;margin-top:11px}
+.tag.request-status-pending{background:#fef3c7;color:#92400e}
+.tag.request-status-read{background:#dbeafe;color:#1e40af}
+.tag.request-status-answered{background:var(--green-soft);color:#14532d}
+.tag.request-status-closed{background:#e2e8f0;color:#475569}

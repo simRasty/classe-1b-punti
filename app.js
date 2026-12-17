@@ -176,6 +176,53 @@ function notificationRelevant(n, me) {
   if (n.audience === "user") return n.toUserId === me.id;
   return false;
 }
+const REQUEST_TYPES = {
+  domanda: "Domanda",
+  richiesta: "Richiesta",
+  problema: "Problema con l'app"
+};
+const REQUEST_STATUSES = {
+  pending: "In attesa",
+  read: "Letta",
+  answered: "Con risposta",
+  closed: "Chiusa"
+};
+const REQUEST_TEXT_MAX = 800;
+function cleanRequestText(text, label) {
+  const clean = String(text || "").trim();
+  if (!clean) throw new Error("Scrivi " + (label || "il testo") + ".");
+  if (clean.length > REQUEST_TEXT_MAX) {
+    throw new Error("Il testo è troppo lungo: massimo " + REQUEST_TEXT_MAX + " caratteri.");
+  }
+  return clean;
+}
+function validateRequestInput(type, text) {
+  if (!Object.prototype.hasOwnProperty.call(REQUEST_TYPES, type)) {
+    throw new Error("Scegli se è una domanda, una richiesta o un problema con l'app.");
+  }
+  return { type, text: cleanRequestText(text, "la domanda o la richiesta") };
+}
+function requestStatusRank(status) {
+  return { pending: 0, read: 1, answered: 2, closed: 3 }[status] ?? 4;
+}
+function sortRequests(requests, pendingFirst) {
+  return (requests || []).slice().sort((a, b) => {
+    if (pendingFirst) {
+      const byStatus = requestStatusRank(a.status) - requestStatusRank(b.status);
+      if (byStatus) return byStatus;
+    }
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+}
+function visibleRequestsFor(user, requests) {
+  if (!user || user.status !== "approved") return [];
+  if (isRepUser(user)) return sortRequests(requests, true);
+  return sortRequests((requests || []).filter((r) => r.authorId === user.id), false);
+}
+function pendingRequestCount(user, requests) {
+  if (!isRepUser(user)) return 0;
+  return (requests || []).filter((r) => r.status === "pending").length;
+}
 async function hashPassword(password, salt) {
   const text = salt + "::" + password;
   if (typeof crypto !== "undefined" && crypto.subtle && crypto.subtle.digest) {
@@ -247,7 +294,8 @@ function emptyDemoData() {
     })),
     actions: [],
     groups: [],
-    notifications: []
+    notifications: [],
+    requests: []
   };
 }
 
@@ -279,7 +327,8 @@ class LocalStore {
         rules: parsed.rules || base.rules,
         actions: parsed.actions || [],
         groups: parsed.groups || [],
-        notifications: parsed.notifications || []
+        notifications: parsed.notifications || [],
+        requests: parsed.requests || []
       };
     } catch (e) { return emptyDemoData(); }
   }
@@ -291,7 +340,8 @@ class LocalStore {
       mode: this.mode, ready: true, rulesLoaded: true, orphanAuth: false, me,
       users: this.data.users.map(publicUser),
       rules: this.data.rules, actions: this.data.actions,
-      groups: this.data.groups, notifications: this.data.notifications
+      groups: this.data.groups, notifications: this.data.notifications,
+      requests: this.data.requests || []
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
@@ -365,6 +415,7 @@ class LocalStore {
     this.data.users = this.data.users.filter((u) => u.id !== userId);
     this.data.actions = this.data.actions.filter((a) => a.targetId !== userId && a.reporterId !== userId);
     this.data.notifications = this.data.notifications.filter((n) => n.createdBy !== userId && n.toUserId !== userId);
+    this.data.requests = (this.data.requests || []).filter((r) => r.authorId !== userId);
     this.data.groups.forEach((g) => {
       g.memberIds = (g.memberIds || []).filter((id) => id !== userId);
       if (g.leaderId === userId) g.leaderId = "";
@@ -610,6 +661,59 @@ class LocalStore {
     this.data.groups = this.data.groups.filter((g) => g.id !== groupId);
     this.save(); this.emit();
   }
+  async createRequest(type, text) {
+    const me = this.requireMe();
+    if (me.status !== "approved") throw new Error("Solo gli utenti approvati possono inviare domande e richieste.");
+    const clean = validateRequestInput(type, text);
+    const now = Date.now();
+    const request = {
+      id: uid(), authorId: me.id, authorName: fullName(me), authorRole: me.role,
+      type: clean.type, text: clean.text, status: "pending",
+      reply: "", replyBy: null, replyByName: "", createdAt: now, updatedAt: now
+    };
+    if (!Array.isArray(this.data.requests)) this.data.requests = [];
+    this.data.requests.push(request);
+    this.notify("reps", fullName(me) + " ha inviato una " +
+      REQUEST_TYPES[clean.type].toLowerCase() + " in Domande e richieste.", me.id);
+    this.save(); this.emit();
+    return request;
+  }
+  async replyToRequest(requestId, reply) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono rispondere alle richieste.");
+    const request = (this.data.requests || []).find((r) => r.id === requestId);
+    if (!request) throw new Error("Richiesta non trovata.");
+    request.reply = cleanRequestText(reply, "la risposta");
+    request.replyBy = me.id;
+    request.replyByName = fullName(me);
+    request.status = "answered";
+    request.updatedAt = Date.now();
+    if (request.authorId !== me.id) {
+      this.notify("user", "Un rappresentante di classe ha risposto alla tua richiesta in Domande e richieste.",
+        me.id, request.authorId);
+    }
+    this.save(); this.emit();
+    return request;
+  }
+  async setRequestStatus(requestId, status) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono gestire le richieste.");
+    if (!["pending", "read", "closed"].includes(status)) throw new Error("Stato della richiesta non valido.");
+    const request = (this.data.requests || []).find((r) => r.id === requestId);
+    if (!request) throw new Error("Richiesta non trovata.");
+    request.status = status;
+    request.updatedAt = Date.now();
+    this.save(); this.emit();
+    return request;
+  }
+  async deleteRequest(requestId) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono eliminare le richieste.");
+    const before = (this.data.requests || []).length;
+    this.data.requests = (this.data.requests || []).filter((r) => r.id !== requestId);
+    if (this.data.requests.length === before) throw new Error("Richiesta non trovata.");
+    this.save(); this.emit();
+  }
   async markNotificationsRead() {
     const me = this.me();
     if (!me) return;
@@ -646,7 +750,9 @@ class FirebaseStore {
     this.readyFlag = false;
     this.rulesLoaded = false;
     this.busyAuth = false;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [] };
+    this.requestsUnsub = null;
+    this.requestsMode = "";
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [] };
     this.unsubscribers = [];
     firebase.initializeApp(config);
     this.auth = firebase.auth();
@@ -663,11 +769,18 @@ class FirebaseStore {
       me: this.meDoc,
       users: this.collections.users, rules: this.collections.rules,
       actions: this.collections.actions, groups: this.collections.groups,
-      notifications: this.collections.notifications
+      notifications: this.collections.notifications,
+      requests: this.collections.requests || []
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
-  clearSubs() { this.unsubscribers.forEach((u) => { try { u(); } catch (e) {} }); this.unsubscribers = []; }
+  clearSubs() {
+    this.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
+    this.unsubscribers = [];
+    if (this.requestsUnsub) { try { this.requestsUnsub(); } catch (e) {} }
+    this.requestsUnsub = null;
+    this.requestsMode = "";
+  }
   onAuth(user) {
     this.readyFlag = true;
     this.authUser = user;
@@ -675,18 +788,42 @@ class FirebaseStore {
     this.subscribedAll = false;
     this.clearSubs();
     this.meDoc = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [] };
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [] };
     if (!user) { this.emit(); return; }
     const unsubMe = this.db.collection("users").doc(user.uid).onSnapshot((doc) => {
       this.meDoc = doc.exists ? Object.assign({ id: doc.id }, doc.data()) : null;
-      if (this.meDoc && this.meDoc.status === "approved") this.subscribeAll();
+      if (this.meDoc && this.meDoc.status === "approved") {
+        this.subscribeAll();
+        // Se Simone nomina o toglie un rappresentante mentre è dentro,
+        // la lettura delle richieste passa da "solo le mie" a "tutte" o viceversa.
+        this.subscribeRequests();
+      }
       this.emit();
     }, () => this.emit());
     this.unsubscribers.push(unsubMe);
   }
+  subscribeRequests() {
+    if (!this.meDoc || this.meDoc.status !== "approved") return;
+    const mode = isRepUser(this.meDoc) ? "all" : "own";
+    if (this.requestsUnsub && this.requestsMode === mode) return;
+    if (this.requestsUnsub) { try { this.requestsUnsub(); } catch (e) {} }
+    this.requestsMode = mode;
+    // Le regole Firestore non sono un filtro: un compagno normale deve
+    // chiedere esplicitamente solo le proprie richieste, altrimenti la
+    // lettura di tutta la raccolta viene respinta. I rappresentanti
+    // possono leggere tutta la raccolta.
+    const query = mode === "all"
+      ? this.db.collection("requests")
+      : this.db.collection("requests").where("authorId", "==", this.meDoc.id);
+    this.requestsUnsub = query.onSnapshot((snap) => {
+      this.collections.requests = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+      this.emit();
+    }, () => {});
+  }
   subscribeAll() {
     if (this.subscribedAll) return;
     this.subscribedAll = true;
+    this.subscribeRequests();
     ["users", "rules", "actions", "groups", "notifications"].forEach((name) => {
       const unsub = this.db.collection(name).onSnapshot((snap) => {
         this.collections[name] = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
@@ -921,6 +1058,9 @@ class FirebaseStore {
     this.collections.notifications
       .filter((n) => n.createdBy === userId || n.toUserId === userId)
       .forEach((n) => ops.push((batch) => batch.delete(this.db.collection("notifications").doc(n.id))));
+    (this.collections.requests || [])
+      .filter((r) => r.authorId === userId)
+      .forEach((r) => ops.push((batch) => batch.delete(this.db.collection("requests").doc(r.id))));
     this.collections.groups
       .filter((g) => (g.memberIds || []).includes(userId) || g.leaderId === userId)
       .forEach((g) => ops.push((batch) => batch.update(this.db.collection("groups").doc(g.id), {
@@ -1247,6 +1387,66 @@ class FirebaseStore {
     try { await this.db.collection("groups").doc(groupId).delete(); }
     catch (e) { throw operationError(e, "Gruppo non eliminato: il database ha rifiutato la modifica. Solo Simone può eliminare i gruppi."); }
   }
+  async createRequest(type, text) {
+    const me = this.requireMe();
+    if (me.status !== "approved") throw new Error("Solo gli utenti approvati possono inviare domande e richieste.");
+    const clean = validateRequestInput(type, text);
+    const now = Date.now();
+    let ref;
+    try {
+      ref = await this.db.collection("requests").add({
+        authorId: me.id, authorName: fullName(me), authorRole: me.role,
+        type: clean.type, text: clean.text, status: "pending",
+        reply: "", replyBy: null, replyByName: "", createdAt: now, updatedAt: now
+      });
+    } catch (e) {
+      throw operationError(e, "Richiesta non inviata: il database ha rifiutato la scrittura. Controlla di essere un utente approvato, poi riprova.");
+    }
+    await this.notifySafe("reps", fullName(me) + " ha inviato una " +
+      REQUEST_TYPES[clean.type].toLowerCase() + " in Domande e richieste.", me.id);
+    return { id: ref.id };
+  }
+  async replyToRequest(requestId, reply) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono rispondere alle richieste.");
+    const request = (this.collections.requests || []).find((r) => r.id === requestId);
+    if (!request) throw new Error("Richiesta non trovata.");
+    const cleanReply = cleanRequestText(reply, "la risposta");
+    try {
+      await this.db.collection("requests").doc(requestId).update({
+        reply: cleanReply, replyBy: me.id, replyByName: fullName(me),
+        status: "answered", updatedAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Risposta non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+    if (request.authorId !== me.id) {
+      await this.notifySafe("user", "Un rappresentante di classe ha risposto alla tua richiesta in Domande e richieste.",
+        me.id, request.authorId);
+    }
+  }
+  async setRequestStatus(requestId, status) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono gestire le richieste.");
+    if (!["pending", "read", "closed"].includes(status)) throw new Error("Stato della richiesta non valido.");
+    const request = (this.collections.requests || []).find((r) => r.id === requestId);
+    if (!request) throw new Error("Richiesta non trovata.");
+    try {
+      await this.db.collection("requests").doc(requestId).update({
+        status, updatedAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Stato non salvato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+  }
+  async deleteRequest(requestId) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono eliminare le richieste.");
+    try { await this.db.collection("requests").doc(requestId).delete(); }
+    catch (e) {
+      throw operationError(e, "Richiesta non eliminata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+  }
   async markNotificationsRead() {
     const me = this.me();
     if (!me) return;
@@ -1278,6 +1478,7 @@ const ICONS = {
   notifiche: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15zM10 21a2.2 2.2 0 0 0 4 0"/></svg>',
   gruppi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>',
   gestione: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
+  richieste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>',
   profilo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-5.5 7.5-5.5s6.7 1.7 7.5 5.5"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
@@ -1341,7 +1542,8 @@ function pendingCounts() {
   const me = S.me;
   return {
     registrations: S.users.filter((u) => u.status === "pending" && canApproveUser(me, u)).length,
-    actions: isRepUser(me) ? S.actions.filter((a) => a.status === "pending").length : 0
+    actions: isRepUser(me) ? S.actions.filter((a) => a.status === "pending").length : 0,
+    requests: pendingRequestCount(me, S.requests || [])
   };
 }
 function screenHead(icon, title, desc) {
@@ -1447,7 +1649,7 @@ function render() {
     nav.innerHTML = navViews.map((v) => {
       let badge = "";
       if (v.id === "altro") {
-        const total = unreadCount() + pending.registrations + pending.actions;
+        const total = unreadCount() + pending.registrations + pending.actions + pending.requests;
         if (total > 0) badge = '<span class="badge-count">' + total + "</span>";
       }
       return '<button type="button" data-action="nav" data-view="' + v.id + '" class="' +
@@ -1458,6 +1660,7 @@ function render() {
       home: homeView, persone: personeView, "aggiungi-azione": aggiungiAzioneView,
       classifiche: classificheView, regolamento: regolamentoView, altro: altroView,
       cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
+      richieste: richiesteView,
       gestione: gestioneView, profilo: profiloView
     };
     html = renderers[currentView]();
@@ -1477,7 +1680,8 @@ function availableViews() {
   if (S.me.role === "teacher") {
     return [
       { id: "classifiche", label: "Classifica" },
-      { id: "regolamento", label: "Regole" }
+      { id: "regolamento", label: "Regole" },
+      { id: "altro", label: "Altro" }
     ];
   }
   return [
@@ -1488,9 +1692,9 @@ function availableViews() {
   ];
 }
 function allowedViews() {
-  if (S.me.role === "teacher") return ["classifiche", "regolamento", "profilo"];
+  if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo"];
   const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
-    "regolamento", "cronologia", "gruppi", "notifiche", "profilo"];
+    "regolamento", "cronologia", "gruppi", "notifiche", "richieste", "profilo"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
@@ -1508,7 +1712,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=8" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=9" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1543,7 +1747,7 @@ function registerForm() {
     '<label><input type="radio" name="role" value="student" checked>' +
     '<span class="role-name">Studente</span><span class="role-desc">Aggiunge azioni, vede punti e classifica</span></label>' +
     '<label><input type="radio" name="role" value="teacher">' +
-    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede solo classifica e regole</span></label>' +
+    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede classifica, regole e Domande e richieste</span></label>' +
     "</div>" +
     '<label for="reg-photo">Foto profilo <span class="muted">(facoltativa)</span></label>' +
     '<div class="photo-row"><span id="reg-photo-preview">' +
@@ -1595,7 +1799,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=8" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=9" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1745,16 +1949,26 @@ function altroView() {
     (badge ? '<span class="m-badge">' + badge + "</span>" : "") +
     '<span class="chev" aria-hidden="true">›</span></button>';
   let html = screenHead("altro", "Altro", "Le altre sezioni, in breve.");
-  html += '<div class="menu-list">' +
-    row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
-    row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
-    row("cronologia", "Cronologia", "Le azioni approvate, i punti e i doppioni senza punti.") +
-    row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
-    (isRepUser(S.me)
-      ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
-          (pending.registrations + pending.actions) || "")
-      : "") +
-    "</div>";
+  if (S.me.role === "teacher") {
+    html += '<div class="menu-list">' +
+      row("richieste", "Domande e richieste",
+        "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti") +
+      "</div>";
+  } else {
+    html += '<div class="menu-list">' +
+      row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
+      row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
+      row("cronologia", "Cronologia", "Le azioni approvate, i punti e i doppioni senza punti.") +
+      row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
+      row("richieste", "Domande e richieste",
+        "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti",
+        pending.requests || "") +
+      (isRepUser(S.me)
+        ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
+            (pending.registrations + pending.actions) || "")
+        : "") +
+      "</div>";
+  }
   html += '<p class="credit">Ideata e creata da Simone Rusticali</p>';
   return html;
 }
@@ -1976,6 +2190,99 @@ function gruppiView() {
   }).join("");
   return html;
 }
+function requestTypeLabel(type) { return REQUEST_TYPES[type] || "Richiesta"; }
+function requestStatusLabel(status) { return REQUEST_STATUSES[status] || "In attesa"; }
+function requestAuthorRoleLabel(request) {
+  const author = userById(request.authorId);
+  if (author) return roleLabel(author);
+  return request.authorRole === "teacher" ? "Professore/Professoressa" : "Studente";
+}
+function requestReplyHtml(request) {
+  if (!request.reply) return "";
+  return '<div class="request-reply"><strong>Risposta' +
+    (request.replyByName ? " di " + esc(request.replyByName) : "") + "</strong>" +
+    '<div class="request-text">' + esc(request.reply) + "</div></div>";
+}
+function requestCard(request, forRep) {
+  const author = userById(request.authorId);
+  let html = '<article class="request-card">' +
+    '<div class="request-head">' +
+    (forRep ? avatarHtml(author || { firstName: request.authorName, lastName: "" }, "small-av", false) : "") +
+    '<div class="row-main">' +
+    (forRep
+      ? '<div class="row-title"><span class="name-text">' + esc(request.authorName) + "</span></div>" +
+        '<div class="row-sub wrap-sub">' + esc(requestAuthorRoleLabel(request)) + " · " +
+        fmtDate(request.createdAt) + "</div>"
+      : '<div class="row-sub wrap-sub">' + fmtDate(request.createdAt) + "</div>") +
+    '</div>' +
+    '<span class="tag blue">' + esc(requestTypeLabel(request.type)) + "</span>" +
+    '<span class="tag request-status-' + esc(request.status) + '">' +
+    esc(requestStatusLabel(request.status)) + "</span></div>" +
+    '<div class="request-text">' + esc(request.text) + "</div>" +
+    requestReplyHtml(request);
+  if (forRep) {
+    html += '<form data-form="reply-request" data-id="' + request.id + '">' +
+      '<label for="reply-' + request.id + '">' +
+      (request.reply ? "Aggiorna la risposta" : "Rispondi") + "</label>" +
+      '<textarea id="reply-' + request.id + '" name="reply" maxlength="' + REQUEST_TEXT_MAX +
+      '" placeholder="Scrivi la risposta per ' + esc(request.authorName) + '" required>' +
+      esc(request.reply || "") + "</textarea>" +
+      '<div class="actions-row"><button type="submit" class="small-btn">' +
+      (request.reply ? "Aggiorna risposta" : "Invia risposta") + "</button></div></form>" +
+      '<div class="inline-actions request-actions">' +
+      (request.status === "pending"
+        ? '<button type="button" class="secondary small-btn" data-action="request-status" data-id="' +
+          request.id + '" data-status="read">Segna letta</button>'
+        : "") +
+      (request.status === "closed"
+        ? '<button type="button" class="secondary small-btn" data-action="request-status" data-id="' +
+          request.id + '" data-status="pending">Riapri</button>'
+        : '<button type="button" class="secondary small-btn" data-action="request-status" data-id="' +
+          request.id + '" data-status="closed">Chiudi</button>') +
+      '<button type="button" class="danger small-btn" data-action="delete-request" data-id="' +
+      request.id + '">Elimina</button></div>';
+  }
+  return html + "</article>";
+}
+function richiesteView() {
+  const requests = S.requests || [];
+  const own = sortRequests(requests.filter((r) => r.authorId === S.me.id), false);
+  const rep = isRepUser(S.me);
+  const inbox = rep ? visibleRequestsFor(S.me, requests) : [];
+  const pending = pendingRequestCount(S.me, requests);
+  let html = backButton("altro", "Altro");
+  html += screenHead("richieste", "Domande e richieste",
+    "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti. " +
+    "Simone è il centro problemi dell'app e legge le richieste con i rappresentanti.");
+  html += '<section class="card"><h2>Invia una domanda o una richiesta</h2>' +
+    '<form data-form="create-request">' +
+    '<div class="choice-list" role="radiogroup" aria-label="Tipo di messaggio">' +
+    Object.keys(REQUEST_TYPES).map((type, index) =>
+      '<label class="choice-item"><input type="radio" name="type" value="' + type + '"' +
+      (index === 0 ? " checked" : "") + '><span class="c-title">' +
+      esc(REQUEST_TYPES[type]) + "</span></label>").join("") +
+    "</div>" +
+    '<label for="request-text">Scrivi qui</label>' +
+    '<textarea id="request-text" name="text" maxlength="' + REQUEST_TEXT_MAX +
+    '" placeholder="Esempio: non riesco ad aggiungere un\'azione, oppure vorrei una nuova funzione" required></textarea>' +
+    '<p class="help">Massimo ' + REQUEST_TEXT_MAX + ' caratteri. La vedono solo i rappresentanti di classe.</p>' +
+    '<div class="actions-row"><button type="submit">Invia</button></div></form></section>';
+  if (rep) {
+    html += '<section class="card"><div class="section-title"><h2>Richieste in arrivo</h2>' +
+      (pending ? '<span class="m-badge">' + pending + " in attesa</span>" : "") + "</div>" +
+      '<p class="muted small">Prima quelle in attesa, poi le più recenti. Puoi rispondere, segnare letta, chiudere, riaprire o eliminare lo spam.</p>';
+    html += inbox.length
+      ? '<div class="request-list">' + inbox.map((r) => requestCard(r, true)).join("") + "</div>"
+      : '<div class="empty">Nessuna domanda o richiesta per ora.</div>';
+    html += "</section>";
+  }
+  html += '<section class="card"><h2>Le tue richieste</h2>';
+  html += own.length
+    ? '<div class="request-list">' + own.map((r) => requestCard(r, false)).join("") + "</div>"
+    : '<div class="empty">Non hai ancora inviato domande o richieste.</div>';
+  html += "</section>";
+  return html;
+}
 function notificheView() {
   const list = S.notifications.filter((n) => notificationRelevant(n, S.me))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
@@ -2069,7 +2376,7 @@ function profiloView() {
     '<div style="min-width:0"><div class="row-title"><span class="name-text" style="font-size:18px">' +
     esc(fullName(me)) + "</span>" + roleTags(me) + "</div>" +
     '<div class="row-sub wrap-sub">' + (me.role === "teacher"
-      ? "Vedi solo classifica e regole."
+      ? "Vedi classifica, regole e Domande e richieste."
       : (points[me.id] || 0) + " punti" + (g ? " · " + esc(g.name) : " · senza gruppo")) + "</div></div></div>" +
     '<form data-form="profile-photo"><label for="profile-photo-input">Cambia foto profilo</label>' +
     '<input id="profile-photo-input" type="file" accept="image/*">' +
@@ -2378,6 +2685,22 @@ function bindEvents() {
             : decision === "all" ? "Azioni approvate, punti aggiornati per tutti."
             : "Azioni rifiutate.");
       }
+      else if (action === "request-status") {
+        const status = btn.dataset.status;
+        await run(() => store.setRequestStatus(id, status),
+          status === "read" ? "Richiesta segnata come letta."
+            : status === "closed" ? "Richiesta chiusa."
+            : "Richiesta riaperta.");
+      }
+      else if (action === "delete-request") {
+        const ok = await confirmDialog({
+          title: "Eliminare la richiesta?",
+          message: "Vuoi eliminare per sempre questa domanda o richiesta? Usalo per lo spam o per i messaggi sbagliati.",
+          confirmLabel: "Sì, elimina",
+          danger: true
+        });
+        if (ok) await run(() => store.deleteRequest(id), "Richiesta eliminata.");
+      }
       else if (action === "delete-rule") {
         const ok = await confirmDialog({
           title: "Eliminare la regola?",
@@ -2520,6 +2843,13 @@ function bindEvents() {
         form.reset();
         currentView = "persone";
         render();
+      } else if (kind === "create-request") {
+        await run(() => store.createRequest(data.get("type"), data.get("text")),
+          "Richiesta inviata ai rappresentanti di classe.");
+        form.reset();
+      } else if (kind === "reply-request") {
+        await run(() => store.replyToRequest(form.dataset.id, data.get("reply")),
+          "Risposta inviata.");
       } else if (kind === "create-group") {
         await run(() => store.createGroup(data.get("name")), "Gruppo creato. Ora assegna le persone.");
         form.reset();
@@ -2597,6 +2927,9 @@ if (typeof module !== "undefined" && module.exports) {
     notificationRelevant, operationError, showToast, hideToast,
     localDayKey, sameLocalDay, fmtTime, canDecideAction, duplicateActionKey,
     groupPendingActions, approvedSameDayAction,
-    LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
+    REQUEST_TYPES, REQUEST_STATUSES, REQUEST_TEXT_MAX,
+    cleanRequestText, validateRequestInput, sortRequests,
+    visibleRequestsFor, pendingRequestCount,
+    LocalStore, FirebaseStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }

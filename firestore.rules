@@ -19,6 +19,10 @@ rules_version = '2';
 //   resta senza profilo e l'app gli impedisce di rientrare; le nuove
 //   registrazioni usano email interne univoche, cosi' il nome torna
 //   libero per il vero studente.
+// - Domande e richieste: ogni utente approvato scrive ai rappresentanti;
+//   le vede solo chi le ha inviate e i rappresentanti, che rispondono,
+//   segnano lette/chiuse o eliminano lo spam. Simone e' il centro
+//   problemi dell'app.
 // - Nessuno puo' leggere o modificare le password degli altri:
 //   le password le custodisce Firebase Authentication, non Firestore.
 
@@ -314,6 +318,57 @@ service cloud.firestore {
               || request.resource.data.leaderId == '')
         );
       allow delete: if isAdmin();
+    }
+
+
+    match /requests/{requestId} {
+      // Solo l'autore e i rappresentanti leggono una richiesta.
+      // Il client dei compagni normali chiede esplicitamente
+      // where authorId == proprio id: le regole non sono un filtro.
+      allow get, list: if isRep()
+        || (isApproved() && resource.data.authorId == request.auth.uid);
+
+      allow create: if isApproved()
+        && request.resource.data.keys().hasOnly([
+          'authorId', 'authorName', 'authorRole', 'type', 'text', 'status',
+          'reply', 'replyBy', 'replyByName', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() > 0
+        && request.resource.data.authorName.size() < 120
+        && request.resource.data.authorRole == me().role
+        && request.resource.data.type in ['domanda', 'richiesta', 'problema']
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 800
+        && request.resource.data.status == 'pending'
+        && request.resource.data.reply == ''
+        && request.resource.data.replyBy == null
+        && request.resource.data.replyByName == ''
+        && request.resource.data.createdAt is int
+        && request.resource.data.updatedAt == request.resource.data.createdAt;
+
+      // I rappresentanti rispondono e cambiano stato, senza poter
+      // modificare autore, tipo, testo originale o data di invio.
+      allow update: if isRep()
+        && changedOnly(['status', 'reply', 'replyBy', 'replyByName', 'updatedAt'])
+        && request.resource.data.status in ['pending', 'read', 'answered', 'closed']
+        && request.resource.data.reply is string
+        && request.resource.data.reply.size() <= 800
+        && (request.resource.data.replyBy == null
+            || request.resource.data.replyBy == request.auth.uid
+            || request.resource.data.replyBy == resource.data.replyBy)
+        && request.resource.data.replyByName is string
+        && request.resource.data.replyByName.size() < 120
+        && request.resource.data.updatedAt is int
+        && request.resource.data.updatedAt >= resource.data.updatedAt;
+
+      // I rappresentanti eliminano spam/richieste sbagliate. L'autore e
+      // chi elimina un account possono cancellarle nella pulizia account.
+      allow delete: if isRep()
+        || (signedIn() && resource.data.authorId == request.auth.uid)
+        || canDeleteAccount(resource.data.authorId);
     }
 
     match /notifications/{notificationId} {

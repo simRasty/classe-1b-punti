@@ -22,12 +22,12 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   approvati dai rappresentanti di classe o da Simone; il professore
   o la professoressa viene approvato solo da Simone.
 - Navigazione breve per gli studenti: Home, Persone, Classifica, Altro.
-  In Altro stanno Regole, Gruppi, Cronologia e Notifiche; i rappresentanti
-  hanno anche Gestione. Il profilo si apre toccando la propria foto
+  In Altro stanno Regole, Gruppi, Cronologia, Notifiche e
+  Domande e richieste; i rappresentanti hanno anche Gestione. Il profilo si apre toccando la propria foto
   in alto a destra.
-- Il professore / la professoressa vede solo Classifica e Regole
-  (più il proprio profilo toccando la foto in alto a destra):
-  non può modificare nulla.
+- Il professore / la professoressa vede Classifica, Regole e, da Altro,
+  Domande e richieste (più il proprio profilo toccando la foto in alto
+  a destra): non può modificare punti, regole o gruppi.
 - Regolamento con regole positive e negative, da -15 a +15 punti.
   Le regole le creano solo i rappresentanti e compaiono subito per tutti.
 - Qualsiasi studente può aggiungere un'azione a un compagno o a se stesso
@@ -47,8 +47,17 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   account studente finti o sbagliati da Gestione (non altri rappresentanti,
   non il professore, mai l'amministratore); Simone può eliminare chiunque
   tranne se stesso. L'eliminazione rimuove profilo, punti, azioni,
-  notifiche e appartenenza ai gruppi, e il nome torna libero: se era
+  notifiche, richieste e appartenenza ai gruppi, e il nome torna libero: se era
   impersonato, il vero studente può registrarsi di nuovo.
+- In **Altro > Domande e richieste** ogni utente approvato può inviare
+  una domanda, una richiesta o segnalare un problema con l'app.
+  Le richieste arrivano ai rappresentanti di classe: Simone è il centro
+  problemi dell'app, le legge con i rappresentanti, risponde e fa gli
+  aggiornamenti o le correzioni necessarie. Ognuno vede solo le proprie
+  richieste e le risposte; i rappresentanti vedono tutte quelle in arrivo,
+  possono rispondere, segnarle lette, chiuderle, riaprirle o eliminare
+  lo spam con conferma. Una nuova richiesta notifica i rappresentanti e
+  una risposta notifica chi l'ha inviata.
 - Le azioni importanti (uscire, rifiutare, silenziare, nominare o togliere
   un rappresentante, eliminare) chiedono sempre conferma.
 - Ogni sezione ha un colore proprio e la voce attiva in basso è evidente,
@@ -126,8 +135,9 @@ non serve Firebase Storage, che può richiedere un piano a pagamento.
 3. Premi **Pubblica**.
 
 Queste regole fanno rispettare i ruoli anche fuori dall'app:
-solo i rappresentanti creano regole e approvano azioni,
-solo Simone approva il professore, nomina i rappresentanti
+solo i rappresentanti creano regole, approvano azioni e leggono o
+rispondono a Domande e richieste; ogni utente vede solo le proprie
+richieste. Solo Simone approva il professore, nomina i rappresentanti
 e gestisce i gruppi, e nessuno può leggere le password altrui.
 
 ### 4. Metti l'app su GitHub Pages
