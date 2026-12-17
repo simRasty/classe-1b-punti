@@ -1420,9 +1420,7 @@ function waitingView() {
     '<div class="waiting-icon">' + ICONS.attesa + "</div>" +
     "<h1>In attesa di approvazione</h1>" +
     '<p class="muted">Ciao ' + esc(fullName(me)) + "! Il tuo account è stato creato. " +
-    (me.role === "teacher"
-      ? "Simone deve approvarlo prima che tu possa entrare."
-      : "Un rappresentante di classe deve approvarlo prima che tu possa entrare.") +
+    "Aspetta che un rappresentante di classe approvi il tuo account prima di entrare." +
     "</p>" +
     '<p class="progress-note">Questa pagina si aggiorna da sola appena vieni approvato.</p>' +
     '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button></div></section>';
