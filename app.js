@@ -225,10 +225,16 @@ const Sound = {
     osc.start(ctx.currentTime + start);
     osc.stop(ctx.currentTime + start + dur + 0.05);
   },
-  click() { this.tone(620, 0, 0.09, "triangle", 0.045); },
-  success() { this.tone(660, 0, 0.14, "sine", 0.07); this.tone(880, 0.09, 0.18, "sine", 0.07); this.tone(1320, 0.18, 0.22, "sine", 0.05); },
-  notify() { this.tone(1046, 0, 0.16, "sine", 0.07); this.tone(1568, 0.12, 0.24, "sine", 0.055); },
-  error() { this.tone(220, 0, 0.2, "sine", 0.06); this.tone(185, 0.12, 0.26, "sine", 0.06); }
+  vibrate(pattern) {
+    if (!this.enabled) return;
+    try {
+      if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(pattern);
+    } catch (e) {}
+  },
+  click() { this.vibrate(12); this.tone(620, 0, 0.09, "triangle", 0.045); },
+  success() { this.vibrate([18, 40, 24]); this.tone(660, 0, 0.14, "sine", 0.07); this.tone(880, 0.09, 0.18, "sine", 0.07); this.tone(1320, 0.18, 0.22, "sine", 0.05); },
+  notify() { this.vibrate(20); this.tone(1046, 0, 0.16, "sine", 0.07); this.tone(1568, 0.12, 0.24, "sine", 0.055); },
+  error() { this.vibrate([35, 50, 35]); this.tone(220, 0, 0.2, "sine", 0.06); this.tone(185, 0.12, 0.26, "sine", 0.06); }
 };
 
 /* ---------------- Livello dati: DEMO locale ---------------- */
@@ -1502,7 +1508,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=7" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=8" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1589,7 +1595,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=7" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=8" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2081,7 +2087,7 @@ function profiloView() {
     '<div class="actions-row"><button type="submit">Cambia password</button></div></form></section>' +
     '<section class="card"><h2>Suoni e notifiche</h2>' +
     '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
-    (Sound.enabled ? "Disattiva i suoni" : "Attiva i suoni") + "</button>" +
+    (Sound.enabled ? "Disattiva suoni e vibrazioni" : "Attiva suoni e vibrazioni") + "</button>" +
     (typeof Notification !== "undefined" && Notification.permission === "default"
       ? '<button type="button" data-action="enable-notifications">Attiva notifiche dispositivo</button>' : "") +
     "</div></section>" +
