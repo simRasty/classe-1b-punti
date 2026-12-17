@@ -776,15 +776,18 @@ class FirebaseStore {
   }
 }
 
-/* ---------------- Interfaccia ---------------- */
+/* ---------------- Interfaccia ----------------
+   Navigazione semplice: Home, Segnala, Classifica, Regole, Altro.
+   Le sezioni secondarie stanno in "Altro" con una spiegazione ciascuna. */
 const ICONS = {
-  punti: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M8.5 9.5c.7-1 2-1.5 3.5-1.5 2 0 3.5 1.1 3.5 2.5S14 13 12 13s-3.5 1-3.5 2.5S10 18 12 18c1.5 0 2.8-.5 3.5-1.5"/></svg>',
-  azioni: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v10h12V10"/></svg>',
+  azioni: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
   classifiche: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 21v-6M12 21V5M19 21v-9"/></svg>',
-  regolamento: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 4h13a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5z"/><path d="M5 4v16M9 8h6M9 12h6"/></svg>',
+  regolamento: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h13a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5z"/><path d="M5 4v16M9 8h6M9 12h6"/></svg>',
+  altro: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>',
   cronologia: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>',
   persone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c.6-3.4 3-5 6-5s5.4 1.6 6 5M16 5.2a3.5 3.5 0 0 1 0 6M18.4 15.4c1.5.7 2.4 2.2 2.7 4.6"/></svg>',
-  notifiche: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15zM10 21a2.2 2.2 0 0 0 4 0"/></svg>',
+  notifiche: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15zM10 21a2.2 2.2 0 0 0 4 0"/></svg>',
   gruppi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>',
   gestione: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
   profilo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-5.5 7.5-5.5s6.7 1.7 7.5 5.5"/></svg>',
@@ -793,7 +796,7 @@ const ICONS = {
 
 let store = null;
 let S = null; // stato corrente
-let currentView = "punti";
+let currentView = "home";
 let authTab = "login";
 let authError = "";
 let authNotice = "";
@@ -814,7 +817,7 @@ function avatarHtml(user, sizeClass, showOnline) {
 function roleTags(user) {
   let tags = "";
   if (user.isAdmin) tags += '<span class="tag gold">Amministratore</span>';
-  else if (user.isClassRep) tags += '<span class="tag blue">Rappresentante di classe</span>';
+  else if (user.isClassRep) tags += '<span class="tag blue">Rappresentante</span>';
   if (user.role === "teacher") tags += '<span class="tag">Professore/Professoressa</span>';
   if (user.silenced) tags += '<span class="tag red">Silenziato</span>';
   return tags;
@@ -837,6 +840,10 @@ function pendingCounts() {
     registrations: S.users.filter((u) => u.status === "pending" && canApproveUser(me, u)).length,
     actions: isRepUser(me) ? S.actions.filter((a) => a.status === "pending").length : 0
   };
+}
+function screenHead(title, desc) {
+  return '<div class="screen-head"><h1>' + title + "</h1>" +
+    (desc ? "<p>" + desc + "</p>" : "") + "</div>";
 }
 
 function captureFormState() {
@@ -904,27 +911,30 @@ function render() {
     restoreFormState(formState);
     return;
   }
-  const views = availableViews();
-  if (!views.some((v) => v.id === currentView)) currentView = views[0].id;
+  const allowed = allowedViews();
+  if (!allowed.includes(currentView)) currentView = S.me.role === "teacher" ? "classifiche" : "home";
+  const navViews = availableViews();
+  const activeNav = navViews.some((v) => v.id === currentView) ? currentView : "altro";
   nav.hidden = false;
-  nav.innerHTML = views.map((v) => {
+  nav.innerHTML = navViews.map((v) => {
     let badge = "";
-    if (v.id === "notifiche" && unreadCount() > 0) badge = '<span class="badge-count">' + unreadCount() + "</span>";
-    if (v.id === "gestione") {
-      const c = pendingCounts();
-      if (c.registrations + c.actions > 0) badge = '<span class="badge-count">' + (c.registrations + c.actions) + "</span>";
+    const pending = pendingCounts();
+    if (v.id === "altro") {
+      const total = unreadCount() + pending.registrations + pending.actions;
+      if (total > 0) badge = '<span class="badge-count">' + total + "</span>";
     }
-    if (v.id === "azioni" && isRepUser(S.me)) {
-      const c = pendingCounts().actions;
-      if (c > 0) badge = '<span class="badge-count">' + c + "</span>";
+    if (v.id === "azioni" && pending.actions > 0) {
+      badge = '<span class="badge-count">' + pending.actions + "</span>";
     }
     return '<button type="button" data-action="nav" data-view="' + v.id + '" class="' +
-      (currentView === v.id ? "active" : "") + '">' + ICONS[v.id] + "<span>" + v.label + "</span>" + badge + "</button>";
+      (activeNav === v.id ? "active" : "") + '" aria-current="' + (activeNav === v.id ? "page" : "false") + '">' +
+      ICONS[v.id] + "<span>" + v.label + "</span>" + badge + "</button>";
   }).join("");
   const renderers = {
-    punti: puntiView, azioni: azioniView, classifiche: classificheView,
-    regolamento: regolamentoView, cronologia: cronologiaView, persone: personeView,
-    gruppi: gruppiView, notifiche: notificheView, gestione: gestioneView, profilo: profiloView
+    home: homeView, azioni: azioniView, classifiche: classificheView,
+    regolamento: regolamentoView, altro: altroView, cronologia: cronologiaView,
+    persone: personeView, gruppi: gruppiView, notifiche: notificheView,
+    gestione: gestioneView, profilo: profiloView
   };
   app.innerHTML = renderers[currentView]();
   restoreFormState(formState);
@@ -933,26 +943,26 @@ function render() {
   }
 }
 function availableViews() {
-  const me = S.me;
-  if (me.role === "teacher") {
+  if (S.me.role === "teacher") {
     return [
-      { id: "regolamento", label: "Regolamento" },
-      { id: "classifiche", label: "Classifiche" },
+      { id: "classifiche", label: "Classifica" },
+      { id: "regolamento", label: "Regole" },
       { id: "profilo", label: "Profilo" }
     ];
   }
-  const views = [
-    { id: "punti", label: "Punti" },
-    { id: "azioni", label: "Azioni" },
-    { id: "classifiche", label: "Classifiche" },
-    { id: "regolamento", label: "Regolamento" },
-    { id: "cronologia", label: "Cronologia" },
-    { id: "persone", label: "Persone" },
-    { id: "gruppi", label: "Gruppi" },
-    { id: "notifiche", label: "Notifiche" }
+  return [
+    { id: "home", label: "Home" },
+    { id: "azioni", label: "Segnala" },
+    { id: "classifiche", label: "Classifica" },
+    { id: "regolamento", label: "Regole" },
+    { id: "altro", label: "Altro" }
   ];
-  if (isRepUser(me)) views.push({ id: "gestione", label: "Gestione" });
-  views.push({ id: "profilo", label: "Profilo" });
+}
+function allowedViews() {
+  if (S.me.role === "teacher") return ["classifiche", "regolamento", "profilo"];
+  const views = ["home", "azioni", "classifiche", "regolamento", "altro",
+    "cronologia", "persone", "gruppi", "notifiche", "profilo"];
+  if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
 function renderHeader() {
@@ -965,13 +975,14 @@ function renderHeader() {
     '<button type="button" class="ghost" data-action="logout">Esci</button>';
 }
 
+/* ---------------- Accesso e attesa ---------------- */
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card">' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password. Resterai collegato su questo dispositivo."
-      : "Dopo la registrazione, un rappresentante di classe dovrà approvare il tuo account. Il professore o la professoressa viene approvato solo da Simone.") + "</p>" +
+      : "Dopo la registrazione, un rappresentante di classe dovrà approvare il tuo account.") + "</p>" +
     '<div class="tabs" role="tablist">' +
     '<button type="button" data-action="auth-tab" data-tab="login" class="' + (isLogin ? "active-tab" : "inactive-tab") + '">Accedi</button>' +
     '<button type="button" data-action="auth-tab" data-tab="register" class="' + (!isLogin ? "active-tab" : "inactive-tab") + '">Registrati</button>' +
@@ -1001,16 +1012,17 @@ function registerForm() {
     "<label>Chi sei?</label>" +
     '<div class="role-picker">' +
     '<label><input type="radio" name="role" value="student" checked>' +
-    '<span class="role-name">Studente</span><span class="role-desc">Segnala azioni, vede punti e classifiche</span></label>' +
+    '<span class="role-name">Studente</span><span class="role-desc">Segnala azioni, vede punti e classifica</span></label>' +
     '<label><input type="radio" name="role" value="teacher">' +
-    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede solo regolamento e classifiche</span></label>' +
+    '<span class="role-name">Professore / Professoressa</span><span class="role-desc">Vede solo regole e classifica</span></label>' +
     "</div>" +
-    '<label for="reg-photo">Foto profilo (facoltativa)</label>' +
+    '<label for="reg-photo">Foto profilo <span class="muted">(facoltativa)</span></label>' +
     '<div class="photo-row"><span id="reg-photo-preview">' +
     avatarHtml({ firstName: "?", lastName: "", photo: pendingPhoto }, "large", false) + "</span>" +
     '<input id="reg-photo" type="file" accept="image/*"></div>' +
-    '<label for="reg-password">Password (almeno 6 caratteri)</label>' +
+    '<label for="reg-password">Password</label>' +
     '<input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="6">' +
+    '<p class="help">Almeno 6 caratteri. Scegline una che ricordi: non c\'è il recupero via email.</p>' +
     '<label for="reg-password2">Ripeti la password</label>' +
     '<input id="reg-password2" name="password2" type="password" autocomplete="new-password" required minlength="6">' +
     '<div class="actions-row"><button type="submit">Crea il mio account</button></div></form>';
@@ -1023,7 +1035,7 @@ function waitingView() {
       "<h1>Registrazione non approvata</h1>" +
       '<p class="muted">Ciao ' + esc(fullName(me)) + ", la tua registrazione non è stata approvata. " +
       "Parlane con Simone o con un rappresentante di classe.</p>" +
-      '<div class="actions-row"><button type="button" class="secondary" data-action="logout">Esci</button>' +
+      '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button>' +
       '<button type="button" class="danger" data-action="delete-registration">Elimina e riprova</button></div></section>';
   }
   return '<section class="card center-card center">' +
@@ -1034,55 +1046,63 @@ function waitingView() {
       ? "Simone deve approvarlo prima che tu possa entrare."
       : "Un rappresentante di classe deve approvarlo prima che tu possa entrare.") +
     "</p>" +
-    '<p class="progress-note">Questa pagina si aggiorna da sola appena vieni approvato. Resterai collegato su questo dispositivo.</p>' +
-    '<div class="actions-row"><button type="button" class="secondary" data-action="logout">Esci</button></div></section>';
+    '<p class="progress-note">Questa pagina si aggiorna da sola appena vieni approvato.</p>' +
+    '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button></div></section>';
 }
 
-function puntiView() {
+/* ---------------- Home ---------------- */
+function homeView() {
   const points = computePoints(S.users, S.actions);
+  const myPoints = points[S.me.id] || 0;
   const myGroup = groupOfUser(S.groups, S.me.id);
   const groupRanking = rankGroups(S.groups, points);
   const myGroupRank = myGroup ? groupRanking.findIndex((r) => r.group.id === myGroup.id) + 1 : 0;
   const studentRanking = rankStudents(S.users, points);
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
+  const pending = pendingCounts();
+  const toApprove = pending.registrations + pending.actions;
+  const now = Date.now();
+  const onlineCount = S.users.filter((u) => u.status === "approved" && now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
   const recent = S.actions.filter((a) => a.status === "approved")
-    .sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt)).slice(0, 6);
-  let html = '<section class="card"><h1>Ciao, ' + esc(S.me.firstName) + "</h1>" +
-    '<p class="muted">Ecco i tuoi punti e come sta andando la classe.</p>' +
-    '<div class="stat-grid">' +
-    '<div class="stat"><div class="num' + ((points[S.me.id] || 0) < 0 ? " negative" : "") + '">' + (points[S.me.id] || 0) + '</div><div class="label">I tuoi punti</div></div>' +
-    '<div class="stat"><div class="num">' + (myRank || "-") + '°</div><div class="label">La tua posizione</div></div>' +
-    '<div class="stat"><div class="num' + (myGroup && groupPoints(myGroup, points) < 0 ? " negative" : "") + '">' +
-    (myGroup ? groupPoints(myGroup, points) : "-") + '</div><div class="label">' +
-    (myGroup ? "Punti di " + esc(myGroup.name) + (myGroupRank ? " (" + myGroupRank + "° gruppo)" : "") : "Non sei ancora in un gruppo") +
-    "</div></div></div></section>";
+    .sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt)).slice(0, 4);
 
-  html += '<div class="grid two"><section class="card"><h2>Punti dei gruppi</h2>';
-  if (!groupRanking.length) {
-    html += '<div class="empty">Simone non ha ancora creato i gruppi.</div>';
-  } else {
-    html += '<div class="list">' + groupRanking.map((r, i) =>
-      '<div class="row-item" style="animation-delay:' + (i * 60) + 'ms"><span class="rank-num ' +
-      (i === 0 ? "first" : i === 1 ? "second" : i === 2 ? "third" : "") + '">' + (i + 1) + "</span>" +
-      '<div class="row-main"><div class="row-title">' + esc(r.group.name) + "</div>" +
-      '<div class="row-sub">' + (r.group.memberIds || []).length + " persone</div></div>" +
-      pointsPill(r.points) + "</div>").join("") + "</div>";
+  let html = screenHead("Ciao, " + esc(S.me.firstName),
+    "Qui vedi i tuoi punti e le cose principali della classe.");
+
+  html += '<section class="card summary-card">' +
+    '<div class="summary-points"><div class="num' + (myPoints < 0 ? " negative" : "") + '">' + myPoints + "</div>" +
+    '<div class="label">I tuoi punti</div></div>' +
+    '<div class="summary-side">' +
+    '<div class="row-title">' + (myRank ? myRank + "° in classifica" : "Classifica da iniziare") + "</div>" +
+    '<div class="row-sub">' + (myGroup
+      ? esc(myGroup.name) + ": " + groupPoints(myGroup, points) + " punti" +
+        (myGroupRank ? " · " + myGroupRank + "° gruppo" : "")
+      : "Non sei ancora in un gruppo. Li crea Simone.") + "</div>" +
+    "</div></section>";
+
+  if (isRepUser(S.me) && toApprove > 0) {
+    html += '<button type="button" class="alert-row" data-action="nav" data-view="gestione">' +
+      "<span><strong>" + toApprove + (toApprove === 1 ? " cosa" : " cose") + " da approvare</strong>" +
+      (pending.registrations ? " · " + pending.registrations + (pending.registrations === 1 ? " registrazione" : " registrazioni") : "") +
+      (pending.actions ? " · " + pending.actions + (pending.actions === 1 ? " azione" : " azioni") : "") +
+      '</span><span class="chev" aria-hidden="true">›</span></button>';
   }
-  html += '</section><section class="card"><h2>Punti delle persone</h2>';
-  if (!studentRanking.length) {
-    html += '<div class="empty">Nessuno studente approvato per ora.</div>';
-  } else {
-    html += '<div class="list">' + studentRanking.slice(0, 8).map((r, i) =>
-      '<div class="row-item" style="animation-delay:' + (i * 60) + 'ms">' + avatarHtml(r.user, "small-av", true) +
-      '<div class="row-main"><div class="row-title">' + esc(fullName(r.user)) + roleTags(r.user) + "</div>" +
-      '<div class="row-sub">' + (i + 1) + "° in classifica</div></div>" + pointsPill(r.points) + "</div>").join("") + "</div>";
-  }
-  html += "</section></div>";
+
+  const quick = (view, icon, title, desc) =>
+    '<button type="button" class="quick-btn" data-action="nav" data-view="' + view + '">' +
+    '<span class="q-icon">' + ICONS[icon] + '</span><span class="q-title">' + title + "</span>" +
+    '<span class="q-desc">' + desc + "</span></button>";
+  html += '<div class="quick-grid">' +
+    quick("azioni", "azioni", "Segnala un'azione", "Un compagno ha fatto qualcosa? Segnalalo qui.") +
+    quick("classifiche", "classifiche", "Guarda la classifica", "Gruppi e persone, dal primo all'ultimo.") +
+    quick("regolamento", "regolamento", "Leggi le regole", "Cosa vale punti positivi e cosa negativi.") +
+    quick("persone", "persone", "Chi è online", onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.")) +
+    "</div>";
 
   html += '<section class="card"><div class="section-title"><h2>Ultime azioni approvate</h2>' +
-    '<button type="button" class="secondary small-btn" data-action="nav" data-view="cronologia">Vedi cronologia</button></div>';
+    '<button type="button" class="ghost" data-action="nav" data-view="cronologia">Cronologia</button></div>';
   html += recent.length ? '<div class="list">' + recent.map(actionRow).join("") + "</div>"
-    : '<div class="empty">Ancora nessuna azione approvata. Segnala la prima dalla sezione Azioni.</div>';
+    : '<div class="empty">Ancora nessuna azione approvata.<br>Segnala la prima con il tasto Segnala.</div>';
   html += "</section>";
   return html;
 }
@@ -1095,54 +1115,85 @@ function actionRow(a) {
     " · " + fmtDate(a.decidedAt || a.createdAt) +
     (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" + pointsPill(a.points) + "</div>";
 }
+
+/* ---------------- Altro ---------------- */
+function altroView() {
+  const pending = pendingCounts();
+  const row = (view, title, desc, badge) =>
+    '<button type="button" class="menu-row" data-action="nav" data-view="' + view + '">' +
+    '<span class="m-icon">' + ICONS[view] + '</span>' +
+    '<span class="m-main"><span class="m-title">' + title + '</span>' +
+    '<span class="m-desc">' + desc + "</span></span>" +
+    (badge ? '<span class="m-badge">' + badge + "</span>" : "") +
+    '<span class="chev" aria-hidden="true">›</span></button>';
+  let html = screenHead("Altro", "Le altre sezioni dell'app, spiegate una per una.");
+  html += '<div class="menu-list">' +
+    row("cronologia", "Cronologia", "Tutte le azioni approvate e i punti dati o tolti.") +
+    row("persone", "Persone online", "Chi è nell'app in questo momento e i punti di ognuno.") +
+    row("gruppi", "Gruppi", "I gruppi della classe, chi ne fa parte e i loro punti.") +
+    row("notifiche", "Notifiche", "Registrazioni, segnalazioni e approvazioni recenti.", unreadCount() || "") +
+    (isRepUser(S.me)
+      ? row("gestione", "Gestione", "Per i rappresentanti: approva registrazioni e azioni.",
+          (pending.registrations + pending.actions) || "")
+      : "") +
+    row("profilo", "Profilo", "Foto, password, suoni e uscita dall'account.") +
+    "</div>";
+  return html;
+}
+
+/* ---------------- Classifica e Regole ---------------- */
+function rankRow(rank, mainHtml, pill) {
+  return '<div class="row-item"><span class="rank-num ' +
+    (rank === 1 ? "first" : rank === 2 ? "second" : rank === 3 ? "third" : "") + '">' + rank + "</span>" +
+    mainHtml + pill + "</div>";
+}
 function classificheView() {
   const points = computePoints(S.users, S.actions);
   const groupRanking = rankGroups(S.groups, points);
   const studentRanking = rankStudents(S.users, points);
-  let html = '<section class="card"><h1>Classifiche</h1>' +
-    '<p class="muted">I punti del gruppo sono la somma dei punti dei suoi membri. Alla fine, il gruppo con più punti vince la ricompensa decisa in classe.</p></section>';
-  html += '<div class="grid two"><section class="card"><h2>Classifica dei gruppi</h2>';
+  let html = screenHead("Classifica",
+    "I punti del gruppo sono la somma dei punti dei suoi membri. Vince il gruppo con più punti.");
+  html += '<section class="card"><h2>Gruppi</h2>';
   html += groupRanking.length ? '<div class="list">' + groupRanking.map((r, i) => {
     const leader = userById(r.group.leaderId);
-    return '<div class="row-item" style="animation-delay:' + (i * 70) + 'ms"><span class="rank-num ' +
-      (i === 0 ? "first" : i === 1 ? "second" : i === 2 ? "third" : "") + '">' + (i + 1) + "</span>" +
+    const members = (r.group.memberIds || []).map((id) => {
+      const u = userById(id); return u ? esc(fullName(u)) : "";
+    }).filter(Boolean).join(", ");
+    return rankRow(i + 1,
       '<div class="row-main"><div class="row-title">' + esc(r.group.name) + "</div>" +
-      '<div class="row-sub">' + (r.group.memberIds || []).map((id) => {
-        const u = userById(id); return u ? esc(fullName(u)) : "";
-      }).filter(Boolean).join(", ") +
-      (leader ? "<br>Rappresentante del gruppo: " + esc(fullName(leader)) : "") +
-      "</div></div>" + pointsPill(r.points) + "</div>";
+      '<div class="row-sub">' + (members || "Nessuna persona per ora") +
+      (leader ? "<br>Rappresentante: " + esc(fullName(leader)) : "") + "</div></div>",
+      pointsPill(r.points));
   }).join("") + "</div>" : '<div class="empty">Nessun gruppo creato per ora.</div>';
-  html += '</section><section class="card"><h2>Classifica individuale</h2>';
+  html += '</section><section class="card"><h2>Persone</h2>';
   html += studentRanking.length ? '<div class="list">' + studentRanking.map((r, i) => {
     const g = groupOfUser(S.groups, r.user.id);
-    return '<div class="row-item" style="animation-delay:' + (i * 50) + 'ms"><span class="rank-num ' +
-      (i === 0 ? "first" : i === 1 ? "second" : i === 2 ? "third" : "") + '">' + (i + 1) + "</span>" +
+    return rankRow(i + 1,
       avatarHtml(r.user, "small-av", true) +
       '<div class="row-main"><div class="row-title">' + esc(fullName(r.user)) + roleTags(r.user) + "</div>" +
-      '<div class="row-sub">' + (g ? esc(g.name) : "Senza gruppo") + "</div></div>" + pointsPill(r.points) + "</div>";
+      '<div class="row-sub">' + (g ? esc(g.name) : "Senza gruppo") + "</div></div>",
+      pointsPill(r.points));
   }).join("") + "</div>" : '<div class="empty">Nessuno studente approvato per ora.</div>';
-  html += "</section></div>";
+  html += "</section>";
   return html;
 }
 function regolamentoView() {
   const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
   const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
   const ruleRow = (r) => '<div class="row-item"><div class="row-main"><div class="row-title">' + esc(r.title) + "</div>" +
-    '<div class="row-sub">' + (r.points > 0 ? "Comportamento positivo" : "Comportamento negativo") +
-    (r.createdByName ? " · aggiunta da " + esc(r.createdByName) : "") + "</div></div>" +
+    (r.createdByName ? '<div class="row-sub">Aggiunta da ' + esc(r.createdByName) + "</div>" : "") + "</div>" +
     pointsPill(r.points) +
     (isAdminUser(S.me) ? '<button type="button" class="danger small-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
     "</div>";
-  let html = '<section class="card"><h1>Regolamento</h1>' +
-    '<p class="muted">Ogni regola vale dei punti, da -15 a +15. I punti vengono assegnati solo quando un rappresentante approva l\'azione segnalata.</p></section>';
+  let html = screenHead("Regole",
+    "Ogni regola vale dei punti, da -15 a +15. I punti arrivano solo dopo l'approvazione di un rappresentante.");
   if (isRepUser(S.me)) html += ruleFormCard();
-  html += '<div class="grid two"><section class="card"><h2>Regole positive</h2>' +
+  html += '<section class="card"><h2>Azioni positive</h2>' +
     (positive.length ? '<div class="list">' + positive.map(ruleRow).join("") + "</div>"
       : '<div class="empty">Nessuna regola positiva per ora.</div>') + "</section>";
-  html += '<section class="card"><h2>Regole negative</h2>' +
+  html += '<section class="card"><h2>Azioni negative</h2>' +
     (negative.length ? '<div class="list">' + negative.map(ruleRow).join("") + "</div>"
-      : '<div class="empty">Nessuna regola negativa per ora.</div>') + "</section></div>";
+      : '<div class="empty">Nessuna regola negativa per ora.</div>') + "</section>";
   return html;
 }
 function ruleFormCard() {
@@ -1151,38 +1202,50 @@ function ruleFormCard() {
     if (p === 0) continue;
     options += '<option value="' + p + '"' + (p === 1 ? " selected" : "") + ">" + fmtPoints(p) + " punti</option>";
   }
-  return '<section class="card"><h2>Aggiungi una regola</h2>' +
-    '<p class="muted small">Solo i rappresentanti di classe possono farlo. La regola compare subito nel regolamento di tutti.</p>' +
+  return '<details class="card disclosure"><summary>Aggiungi una regola</summary>' +
+    '<div class="disclosure-body">' +
+    '<p class="muted small">Solo i rappresentanti di classe possono farlo. La regola compare subito per tutti.</p>' +
     '<form data-form="create-rule"><label for="rule-title">Titolo breve della regola</label>' +
     '<input id="rule-title" name="title" maxlength="90" placeholder="Esempio: aiutare un compagno in un esercizio" required>' +
     '<label for="rule-points">Quanto vale?</label><select id="rule-points" name="points">' + options + "</select>" +
-    '<div class="actions-row"><button type="submit">Aggiungi al regolamento</button></div></form></section>';
+    '<div class="actions-row"><button type="submit">Aggiungi alle regole</button></div></form></div></details>';
 }
+
+/* ---------------- Segnala ---------------- */
 function azioniView() {
   const students = approvedStudents().filter((u) => u.id !== S.me.id);
-  const positive = S.rules.filter((r) => r.points > 0);
-  const negative = S.rules.filter((r) => r.points < 0);
-  const ruleOptions = (list) => list.map((r) =>
-    '<option value="' + r.id + '">' + esc(r.title) + " (" + fmtPoints(r.points) + ")</option>").join("");
-  let html = '<section class="card"><h1>Segnala un\'azione</h1>' +
-    '<p class="muted">Scegli un compagno e cosa ha fatto. Un rappresentante dovrà approvare la segnalazione prima che i punti vengano assegnati.</p>';
+  const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
+  const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
+  let html = screenHead("Segnala un'azione",
+    "Tre passaggi semplici. Un rappresentante dovrà approvare prima che i punti vengano assegnati.");
+  html += '<section class="card">';
   if (S.me.silenced) {
     html += '<div class="error-box">Sei silenziato: per ora non puoi segnalare azioni. Parlane con un rappresentante.</div>';
   } else if (!students.length) {
     html += '<div class="empty">Non ci sono ancora altri studenti approvati da scegliere.</div>';
   } else if (!S.rules.length) {
-    html += '<div class="empty">Il regolamento è vuoto: un rappresentante deve prima aggiungere le regole.</div>';
+    html += '<div class="empty">Le regole sono vuote: un rappresentante deve prima aggiungerle.</div>';
   } else {
-    html += '<form data-form="report-action"><label for="action-target">Chi ha fatto l\'azione?</label>' +
-      '<select id="action-target" name="targetId" required>' +
-      students.map((u) => '<option value="' + u.id + '">' + esc(fullName(u)) + "</option>").join("") + "</select>" +
-      '<label for="action-rule">Cosa ha fatto?</label><select id="action-rule" name="ruleId" required>' +
-      (positive.length ? '<optgroup label="Azioni positive">' + ruleOptions(positive) + "</optgroup>" : "") +
-      (negative.length ? '<optgroup label="Azioni negative">' + ruleOptions(negative) + "</optgroup>" : "") +
-      "</select>" +
-      '<label for="action-note">Nota (facoltativa)</label>' +
-      '<textarea id="action-note" name="note" maxlength="240" placeholder="Esempio: ha aiutato Marco con i compiti di matematica"></textarea>' +
-      '<div class="actions-row"><button type="submit">Invia la segnalazione</button></div></form>';
+    const choiceGroup = (title, cls, list) => !list.length ? "" :
+      '<div class="choice-group"><p class="choice-group-title ' + cls + '">' + title + "</p>" +
+      '<div class="choice-list">' + list.map((r) =>
+        '<label class="choice-item"><input type="radio" name="ruleId" value="' + r.id + '" required>' +
+        '<span class="c-title">' + esc(r.title) + "</span>" + pointsPill(r.points) + "</label>").join("") +
+      "</div></div>";
+    html += '<form data-form="report-action">' +
+      '<div class="step"><div class="step-head"><span class="step-num">1</span>' +
+      '<span><span class="step-title">Chi?</span><br><span class="step-desc">Il compagno che ha fatto l\'azione.</span></span></div>' +
+      '<select id="action-target" name="targetId" required aria-label="Chi ha fatto l\'azione">' +
+      students.map((u) => '<option value="' + u.id + '">' + esc(fullName(u)) + "</option>").join("") + "</select></div>" +
+      '<div class="step"><div class="step-head"><span class="step-num">2</span>' +
+      '<span><span class="step-title">Cosa ha fatto?</span><br><span class="step-desc">Scegli una regola dalla lista.</span></span></div>' +
+      choiceGroup("Azioni positive", "pos", positive) +
+      choiceGroup("Azioni negative", "neg", negative) +
+      "</div>" +
+      '<div class="step"><div class="step-head"><span class="step-num">3</span>' +
+      '<span><span class="step-title">Invia</span><br><span class="step-desc">La nota è facoltativa.</span></span></div>' +
+      '<textarea id="action-note" name="note" maxlength="240" placeholder="Nota facoltativa. Esempio: ha aiutato Marco con i compiti" aria-label="Nota facoltativa"></textarea>' +
+      '<div class="actions-row"><button type="submit">Invia la segnalazione</button></div></div></form>';
   }
   html += "</section>";
   if (isRepUser(S.me)) html += pendingActionsCard();
@@ -1216,14 +1279,14 @@ function pendingActionsCard() {
   return html + "</section>";
 }
 
+/* ---------------- Sezioni secondarie ---------------- */
 function cronologiaView() {
   const students = approvedStudents();
   let list = S.actions.filter((a) => a.status === "approved");
   if (historyFilter) list = list.filter((a) => a.targetId === historyFilter);
   list = list.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
-  return '<section class="card"><h1>Cronologia</h1>' +
-    '<p class="muted">Tutte le azioni approvate, con i punti assegnati o tolti.</p>' +
-    '<label for="history-filter">Mostra solo le azioni di</label>' +
+  return screenHead("Cronologia", "Tutte le azioni approvate, con i punti assegnati o tolti.") +
+    '<section class="card"><label for="history-filter" style="margin-top:0">Mostra solo le azioni di</label>' +
     '<select id="history-filter" data-change="history-filter">' +
     '<option value="">Tutta la classe</option>' +
     students.map((u) => '<option value="' + u.id + '"' + (historyFilter === u.id ? " selected" : "") + ">" +
@@ -1242,34 +1305,34 @@ function personeView() {
       return ao - bo || fullName(a).localeCompare(fullName(b), "it");
     });
   const onlineCount = people.filter((u) => now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
-  let html = '<section class="card"><h1>Persone</h1>' +
-    '<p class="muted">' + onlineCount + (onlineCount === 1 ? " persona online" : " persone online") + " in questo momento.</p>" +
-    '<div class="list">' + people.map((u) => {
-      const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
-      const g = groupOfUser(S.groups, u.id);
-      let controls = "";
-      if (isRepUser(S.me) && !u.isAdmin && u.id !== S.me.id) {
-        controls += '<button type="button" class="secondary small-btn" data-action="toggle-silence" data-id="' + u.id + '">' +
-          (u.silenced ? "Riattiva" : "Silenzia") + "</button>";
-      }
-      if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin) {
-        controls += '<button type="button" class="secondary small-btn" data-action="toggle-rep" data-id="' + u.id + '">' +
-          (u.isClassRep ? "Togli rappresentante" : "Fai rappresentante") + "</button>";
-      }
-      if (isAdminUser(S.me) && u.id !== S.me.id) {
-        controls += '<button type="button" class="secondary small-btn" data-action="rename-user" data-id="' + u.id + '">Correggi nome</button>';
-      }
-      return '<div class="row-item">' + avatarHtml(u, "small-av", true) +
-        '<div class="row-main"><div class="row-title">' + esc(fullName(u)) + roleTags(u) + "</div>" +
-        '<div class="row-sub">' + (online ? "Online ora" : "Non online") +
-        (g ? " · " + esc(g.name) : "") +
-        (u.role === "student" ? " · " + (points[u.id] || 0) + " punti" : "") + "</div></div>" +
-        (controls ? '<div class="inline-actions">' + controls + "</div>" : "") + "</div>";
-    }).join("") + "</div></section>";
+  let html = screenHead("Persone online",
+    onlineCount + (onlineCount === 1 ? " persona online" : " persone online") + " in questo momento, con i punti di ognuno.");
+  html += '<section class="card"><div class="list">' + people.map((u) => {
+    const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
+    const g = groupOfUser(S.groups, u.id);
+    let controls = "";
+    if (isRepUser(S.me) && !u.isAdmin && u.id !== S.me.id) {
+      controls += '<button type="button" class="secondary small-btn" data-action="toggle-silence" data-id="' + u.id + '">' +
+        (u.silenced ? "Riattiva" : "Silenzia") + "</button>";
+    }
+    if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin) {
+      controls += '<button type="button" class="secondary small-btn" data-action="toggle-rep" data-id="' + u.id + '">' +
+        (u.isClassRep ? "Togli rappresentante" : "Fai rappresentante") + "</button>";
+    }
+    if (isAdminUser(S.me) && u.id !== S.me.id) {
+      controls += '<button type="button" class="secondary small-btn" data-action="rename-user" data-id="' + u.id + '">Correggi nome</button>';
+    }
+    return '<div class="row-item">' + avatarHtml(u, "small-av", true) +
+      '<div class="row-main"><div class="row-title">' + esc(fullName(u)) + roleTags(u) + "</div>" +
+      '<div class="row-sub">' + (online ? "Online ora" : "Non online") +
+      (g ? " · " + esc(g.name) : "") +
+      (u.role === "student" ? " · " + (points[u.id] || 0) + " punti" : "") + "</div></div>" +
+      (controls ? '<div class="inline-actions">' + controls + "</div>" : "") + "</div>";
+  }).join("") + "</div></section>";
   if (isRepUser(S.me)) {
     html += '<section class="card"><h2>Per i rappresentanti</h2>' +
-      '<p class="muted">Se qualcuno spamma segnalazioni o segnala cose non vere, puoi silenziarlo: non potrà più segnalare azioni finché non lo riattivi.' +
-      (isAdminUser(S.me) ? " Solo tu, Simone, puoi nominare altri rappresentanti di classe e correggere i nomi scritti male. Non puoi vedere le password degli altri: restano private." : "") +
+      '<p class="muted" style="margin:0">Se qualcuno spamma segnalazioni o segnala cose non vere, puoi silenziarlo: non potrà più segnalare azioni finché non lo riattivi.' +
+      (isAdminUser(S.me) ? " Solo tu, Simone, puoi nominare altri rappresentanti e correggere i nomi. Le password degli altri restano private." : "") +
       "</p></section>";
   }
   return html;
@@ -1277,13 +1340,14 @@ function personeView() {
 function gruppiView() {
   const points = computePoints(S.users, S.actions);
   const ranking = rankGroups(S.groups, points);
-  let html = '<section class="card"><h1>Gruppi</h1>' +
-    '<p class="muted">Simone crea i gruppi, assegna le persone e nomina il rappresentante di ogni gruppo. Il rappresentante del gruppo può cambiarne il nome.</p></section>';
+  let html = screenHead("Gruppi",
+    "Simone crea i gruppi e assegna le persone. Il rappresentante di ogni gruppo può cambiarne il nome.");
   if (isAdminUser(S.me)) {
-    html += '<section class="card"><h2>Crea un nuovo gruppo</h2>' +
-      '<form data-form="create-group"><label for="group-name">Nome del gruppo</label>' +
+    html += '<details class="card disclosure"><summary>Crea un nuovo gruppo</summary>' +
+      '<div class="disclosure-body"><form data-form="create-group">' +
+      '<label for="group-name" style="margin-top:0">Nome del gruppo</label>' +
       '<input id="group-name" name="name" maxlength="60" placeholder="Esempio: Gruppo A" required>' +
-      '<div class="actions-row"><button type="submit">Crea gruppo</button></div></form></section>';
+      '<div class="actions-row"><button type="submit">Crea gruppo</button></div></form></div></details>';
   }
   if (!ranking.length) {
     html += '<section class="card"><div class="empty">Nessun gruppo creato per ora.</div></section>';
@@ -1300,19 +1364,22 @@ function gruppiView() {
     card += members.length ? '<div class="list">' + members.map((u) =>
       '<div class="row-item">' + avatarHtml(u, "small-av", true) +
       '<div class="row-main"><div class="row-title">' + esc(fullName(u)) +
-      (g.leaderId === u.id ? '<span class="tag gold">Rappresentante del gruppo</span>' : "") + "</div></div>" +
+      (g.leaderId === u.id ? '<span class="tag gold">Rappresentante</span>' : "") + "</div></div>" +
       pointsPill(points[u.id] || 0) + "</div>").join("") + "</div>"
       : '<div class="empty">Nessuna persona in questo gruppo per ora.</div>';
     if (g.leaderId === S.me.id && !isAdminUser(S.me)) {
       card += '<hr class="sep"><form data-form="rename-group" data-id="' + g.id + '">' +
-        '<label>Nuovo nome del tuo gruppo</label>' +
+        '<label style="margin-top:0">Nuovo nome del tuo gruppo</label>' +
         '<input name="name" maxlength="60" value="' + esc(g.name) + '" required>' +
         '<div class="actions-row"><button type="submit" class="secondary">Cambia nome</button></div></form>';
     }
     if (isAdminUser(S.me)) {
       const students = approvedStudents();
-      card += '<hr class="sep"><form data-form="manage-group" data-id="' + g.id + '">' +
-        '<label>Nome del gruppo</label><input name="name" maxlength="60" value="' + esc(g.name) + '" required>' +
+      card += '<hr class="sep"><details class="disclosure" style="box-shadow:none;border:0;margin:0">' +
+        "<summary style=\"padding:4px 0\">Modifica gruppo</summary>" +
+        '<div class="disclosure-body" style="padding:8px 0 0">' +
+        '<form data-form="manage-group" data-id="' + g.id + '">' +
+        '<label style="margin-top:0">Nome del gruppo</label><input name="name" maxlength="60" value="' + esc(g.name) + '" required>' +
         "<label>Persone nel gruppo</label>" +
         '<div class="check-list">' + students.map((u) => {
           const other = groupOfUser(S.groups, u.id);
@@ -1327,9 +1394,10 @@ function gruppiView() {
         '<option value="">Nessuno per ora</option>' +
         students.map((u) => '<option value="' + u.id + '"' + (g.leaderId === u.id ? " selected" : "") + ">" +
           esc(fullName(u)) + "</option>").join("") + "</select>" +
-        '<p class="progress-note">Il rappresentante deve essere una delle persone del gruppo: se non lo è, verrà lasciato vuoto.</p>' +
+        '<p class="help">Il rappresentante deve essere una delle persone del gruppo.</p>' +
         '<div class="actions-row"><button type="submit">Salva gruppo</button>' +
-        '<button type="button" class="danger" data-action="delete-group" data-id="' + g.id + '">Elimina gruppo</button></div></form>';
+        '<button type="button" class="danger" data-action="delete-group" data-id="' + g.id + '">Elimina gruppo</button></div></form>' +
+        "</div></details>";
     }
     return card + "</section>";
   }).join("");
@@ -1339,18 +1407,19 @@ function notificheView() {
   const list = S.notifications.filter((n) => notificationRelevant(n, S.me))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
   const canAsk = typeof Notification !== "undefined" && Notification.permission === "default";
-  let html = '<section class="card"><h1>Notifiche</h1>' +
-    '<p class="muted">Qui arrivano le nuove registrazioni, le azioni segnalate e quelle approvate, in tempo reale.</p>';
+  let html = screenHead("Notifiche",
+    "Registrazioni, segnalazioni e approvazioni, in tempo reale.");
   if (canAsk) {
-    html += '<div class="actions-row"><button type="button" class="gold" data-action="enable-notifications">' +
-      "Attiva le notifiche del telefono/computer</button></div>";
+    html += '<section class="card"><p class="muted">Vuoi riceverle anche fuori dall\'app, sul telefono o sul computer?</p>' +
+      '<div class="actions-row"><button type="button" class="gold" data-action="enable-notifications">' +
+      "Attiva le notifiche del dispositivo</button></div></section>";
   } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
     html += '<div class="ok-box">Notifiche del dispositivo attive.</div>';
   }
-  html += "</section><section class=\"card\">";
+  html += '<section class="card">';
   html += list.length ? '<div class="list">' + list.map((n) => {
     const unread = !(n.readBy || []).includes(S.me.id);
-    return '<div class="row-item"><div class="row-main"><div class="row-title">' + esc(n.text) +
+    return '<div class="row-item"><div class="row-main"><div class="row-title" style="font-weight:600">' + esc(n.text) +
       (unread ? '<span class="tag red">Nuova</span>' : "") + "</div>" +
       '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
   }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>';
@@ -1359,9 +1428,8 @@ function notificheView() {
 function gestioneView() {
   const pendingUsers = S.users.filter((u) => u.status === "pending")
     .sort((a, b) => a.createdAt - b.createdAt);
-  let html = '<section class="card"><h1>Gestione</h1>' +
-    '<p class="muted">Approvazioni e controlli per rappresentanti di classe' +
-    (isAdminUser(S.me) ? " e amministratore" : "") + ".</p></section>";
+  let html = screenHead("Gestione",
+    "Per i rappresentanti: qui approvi le registrazioni e le azioni segnalate.");
   html += '<section class="card"><h2>Registrazioni da approvare (' + pendingUsers.length + ")</h2>";
   if (!pendingUsers.length) {
     html += '<div class="empty">Nessuna registrazione in attesa.</div>';
@@ -1383,8 +1451,8 @@ function gestioneView() {
   html += ruleFormCard();
   if (isAdminUser(S.me)) {
     html += '<section class="card"><h2>Poteri dell\'amministratore</h2>' +
-      '<p class="muted">Dalla sezione Persone puoi nominare i rappresentanti di classe, silenziare chi spamma e correggere i nomi. ' +
-      "Dalla sezione Gruppi crei i gruppi e assegni le persone. Le password degli altri non puoi vederle: restano private.</p>" +
+      '<p class="muted">In Persone nomini i rappresentanti, silenzi chi spamma e correggi i nomi. ' +
+      "In Gruppi crei i gruppi e assegni le persone. Le password degli altri restano private.</p>" +
       '<div class="actions-row"><button type="button" class="secondary" data-action="nav" data-view="persone">Vai a Persone</button>' +
       '<button type="button" class="secondary" data-action="nav" data-view="gruppi">Vai a Gruppi</button></div></section>';
   }
@@ -1395,35 +1463,38 @@ function profiloView() {
   const photo = profilePhotoDraft !== null ? profilePhotoDraft : me.photo;
   const points = computePoints(S.users, S.actions);
   const g = groupOfUser(S.groups, me.id);
-  return '<section class="card"><h1>Il tuo profilo</h1>' +
-    '<div class="photo-row">' + avatarHtml(Object.assign({}, me, { photo }), "large", true) +
-    '<div><div class="row-title" style="font-size:19px">' + esc(fullName(me)) + roleTags(me) + "</div>" +
+  return screenHead("Profilo", "La tua foto, la password e le impostazioni.") +
+    '<section class="card"><div class="photo-row" style="margin-top:0">' +
+    avatarHtml(Object.assign({}, me, { photo }), "large", true) +
+    '<div><div class="row-title" style="font-size:18px">' + esc(fullName(me)) + roleTags(me) + "</div>" +
     '<div class="row-sub">' + (me.role === "teacher"
-      ? "Vedi solo regolamento e classifiche."
+      ? "Vedi solo regole e classifica."
       : (points[me.id] || 0) + " punti" + (g ? " · " + esc(g.name) : " · senza gruppo")) + "</div></div></div>" +
     '<form data-form="profile-photo"><label for="profile-photo-input">Cambia foto profilo</label>' +
     '<input id="profile-photo-input" type="file" accept="image/*">' +
     '<div class="actions-row"><button type="submit">Salva foto</button>' +
-    '<button type="button" class="secondary" data-action="remove-photo">Togli foto</button></div></form>' +
-    '<hr class="sep"><h2>Cambia password</h2>' +
+    '<button type="button" class="secondary" data-action="remove-photo">Togli foto</button></div></form></section>' +
+    '<section class="card"><h2>Cambia password</h2>' +
     '<form data-form="change-password">' +
-    '<label for="current-password">Password attuale</label>' +
+    '<label for="current-password" style="margin-top:0">Password attuale</label>' +
     '<input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required>' +
-    '<label for="new-password">Nuova password (almeno 6 caratteri)</label>' +
+    '<label for="new-password">Nuova password</label>' +
     '<input id="new-password" name="newPassword" type="password" autocomplete="new-password" required minlength="6">' +
+    '<p class="help">Almeno 6 caratteri.</p>' +
     '<label for="new-password2">Ripeti la nuova password</label>' +
     '<input id="new-password2" name="newPassword2" type="password" autocomplete="new-password" required minlength="6">' +
-    '<div class="actions-row"><button type="submit">Cambia password</button></div></form>' +
-    '<hr class="sep"><h2>Suoni e notifiche</h2>' +
-    '<div class="actions-row"><button type="button" class="secondary" data-action="toggle-sound">' +
+    '<div class="actions-row"><button type="submit">Cambia password</button></div></form></section>' +
+    '<section class="card"><h2>Suoni e notifiche</h2>' +
+    '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
     (Sound.enabled ? "Disattiva i suoni" : "Attiva i suoni") + "</button>" +
     (typeof Notification !== "undefined" && Notification.permission === "default"
       ? '<button type="button" class="gold" data-action="enable-notifications">Attiva notifiche dispositivo</button>' : "") +
-    "</div>" +
-    '<hr class="sep"><div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div>' +
-    '<p class="progress-note">Se esci, per rientrare ti serviranno nome, cognome e password. Su questo dispositivo l\'accesso viene ricordato.</p>' +
-    "</section>";
+    "</div></section>" +
+    '<section class="card"><h2>Uscita</h2>' +
+    '<p class="muted">Su questo dispositivo l\'accesso viene ricordato. Se esci, per rientrare servono nome, cognome e password.</p>' +
+    '<div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div></section>';
 }
+
 
 /* ---------------- Foto profilo: ridimensiona e comprimi ---------------- */
 function processPhotoFile(file) {
@@ -1519,7 +1590,7 @@ function bindEvents() {
       if (action === "nav") { currentView = btn.dataset.view; render(); window.scrollTo({ top: 0, behavior: "smooth" }); }
       else if (action === "auth-tab") { authTab = btn.dataset.tab; authError = ""; render(); }
       else if (action === "logout") {
-        profilePhotoDraft = null; authTab = "login"; authError = ""; currentView = "punti";
+        profilePhotoDraft = null; authTab = "login"; authError = ""; currentView = "home";
         await run(() => store.logout());
       }
       else if (action === "delete-registration") {
@@ -1605,7 +1676,7 @@ function bindEvents() {
         await store.login({
           firstName: data.get("firstName"), lastName: data.get("lastName"), password: data.get("password")
         });
-        currentView = "punti";
+        currentView = "home";
         render();
         Sound.success();
       } else if (kind === "register") {
@@ -1616,7 +1687,7 @@ function bindEvents() {
           password: data.get("password"), role: data.get("role"), photo: pendingPhoto
         });
         pendingPhoto = "";
-        currentView = "punti";
+        currentView = "home";
         render();
         Sound.success();
       } else if (kind === "create-rule") {
