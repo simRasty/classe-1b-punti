@@ -1,24 +1,15 @@
-// Configurazione Firebase (gratuita).
+// Configurazione Firebase (gratuita) del progetto "classe-1b-punti".
 //
-// Finché apiKey resta vuoto, l'app funziona in MODALITÀ DEMO:
-// i dati restano salvati solo sul dispositivo che la apre.
-//
-// Per attivarla per tutta la classe:
-// 1. Crea un progetto gratuito su https://console.firebase.google.com
-// 2. Aggiungi un'app Web e copia qui sotto i valori che Firebase ti mostra.
-// 3. Attiva Authentication > Email/Password e crea il database Firestore.
-// 4. Pubblica le regole contenute in firestore.rules.
-// I passi completi, in italiano semplice, sono nel file README.md.
-//
-// Nota: questi valori non sono password. La protezione dei dati
-// è data dalle regole di sicurezza di Firestore (firestore.rules).
+// Questi valori non sono password. La protezione dei dati
+// è data dalle regole di sicurezza di Firestore (firestore.rules),
+// pubblicate nella console Firebase il 2026-12-17.
 window.APP_CONFIG = {
   firebaseConfig: {
-    apiKey: "",
-    authDomain: "",
-    projectId: "",
-    storageBucket: "",
-    messagingSenderId: "",
-    appId: ""
+    apiKey: "AIzaSyBML6rCKUj_68b6A4KZkhiYLgImirDEX1A",
+    authDomain: "classe-1b-punti.firebaseapp.com",
+    projectId: "classe-1b-punti",
+    storageBucket: "classe-1b-punti.firebasestorage.app",
+    messagingSenderId: "353550802767",
+    appId: "1:353550802767:web:2774f380e8a9d53cbe2f3a"
   }
 };
