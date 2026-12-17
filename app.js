@@ -1717,7 +1717,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=10" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=11" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1804,7 +1804,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=10" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=11" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1964,7 +1964,6 @@ function altroView() {
     html += '<div class="menu-list">' +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti") +
-      tutorialRow +
       "</div>";
   } else {
     html += '<div class="menu-list">' +
@@ -2514,22 +2513,7 @@ function tutMockQueue() {
 }
 function tutorialSlidesFor(user) {
   const first = user && user.firstName ? String(user.firstName) : "";
-  if (user && user.role === "teacher") {
-    return [
-      { tone: "amber", title: "Benvenuto in Classe 1B",
-        text: "In Classifica segue i punti dei compagni e dei gruppi. I punti di un gruppo sono la somma dei punti dei suoi membri.",
-        mock: tutMockRanking() },
-      { tone: "violet", title: "Le regole, in lettura",
-        text: "In Regole vede cosa vale punti positivi e cosa punti negativi. I punti contano solo dopo l'approvazione di un rappresentante di classe.",
-        mock: tutMockRules() },
-      { tone: "cyan", title: "Domande e richieste",
-        text: "Da Altro può inviare una domanda, una richiesta o segnalare un problema con l'app a Simone e ai rappresentanti.",
-        mock: tutMockMenu([["Domande e richieste", "cyan"], ["Rivedi il tutorial", "slate"]]) },
-      { tone: "blue", title: "Il suo account",
-        text: "Tocca la sua foto in alto a destra per aprire il suo account. Da Altro può anche rivedere questo tutorial quando vuole.",
-        mock: tutMockMenu([["Classifica", "amber"], ["Regole", "violet"], ["Altro", "slate"]]) }
-    ];
-  }
+  if (user && user.role === "teacher") return [];
   const slides = [
     { tone: "blue", title: "Benvenuto in Classe 1B" + (first ? ", " + first : ""),
       text: "Qui vedi i tuoi punti e la tua posizione in classe. I punti salgono o scendono solo con azioni approvate.",
@@ -2640,9 +2624,11 @@ function openTutorial(force) {
   if (!force && tutorialSeenFor(S.me)) return false;
   const root = document.getElementById("modal-root");
   if (!root || (root.innerHTML && !tutorialState)) return false;
+  const slides = tutorialSlidesFor(S.me);
+  if (!slides.length) return false;
   tutorialState = {
     userId: S.me.id,
-    slides: tutorialSlidesFor(S.me),
+    slides,
     index: 0,
     direction: 1
   };
