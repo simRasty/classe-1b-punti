@@ -71,6 +71,16 @@ function friendlyError(error, fallback) {
   if (/^(auth|firestore|storage)\//.test(code)) return fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
   return message || fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
 }
+function registrationError(error, slug) {
+  const code = error && error.code ? String(error.code) : "";
+  const message = error && error.message ? String(error.message) : "";
+  if (/permission-denied|insufficient permissions/i.test(code + " " + message)) {
+    return slug === ADMIN_SLUG
+      ? "Registrazione amministratore bloccata dal database. O l'account amministratore esiste già, oppure le regole di sicurezza Firestore non sono aggiornate: ripubblica le regole e riprova con la stessa password."
+      : "Registrazione bloccata dalle regole di sicurezza del database. Simone deve ripubblicare le regole Firestore, poi riprova con la stessa password.";
+  }
+  return friendlyError(error, "Registrazione non riuscita. Riprova tra un attimo.");
+}
 function validNameParts(firstName, lastName) {
   const slug = slugifyName(firstName, lastName);
   const parts = slug.split(".").filter(Boolean);
@@ -589,21 +599,97 @@ class FirebaseStore {
       readBy: [createdBy], createdAt: Date.now()
     });
   }
+  async writeProfileAndIndex({ uid, email, firstName, lastName, slug, role, photo, isAdmin }) {
+    const userDoc = {
+      firstName, lastName, slug, email,
+      role: isAdmin ? "student" : role,
+      status: isAdmin ? "approved" : "pending",
+      isAdmin, isClassRep: isAdmin, silenced: false,
+      photo: photo && photo.length < 90000 ? photo : "",
+      createdAt: Date.now(), lastSeen: Date.now()
+    };
+    await this.db.collection("users").doc(uid).set(userDoc);
+    await this.db.collection("usernames").doc(slug).set({ uid, email });
+    if (isAdmin) {
+      await this.db.collection("meta").doc("app").set({ adminUid: uid, createdAt: Date.now() });
+    } else {
+      await this.notify(role === "teacher" ? "admin" : "reps",
+        firstName + " " + lastName + (role === "teacher"
+          ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
+          : " si è registrato e aspetta di essere approvato."), uid);
+    }
+    this.meDoc = Object.assign({ id: uid }, userDoc);
+    return this.meDoc;
+  }
+  async ensureAdminMeta(uid) {
+    const meta = await this.db.collection("meta").doc("app").get();
+    if (!meta.exists || meta.data().adminUid !== uid) {
+      await this.db.collection("meta").doc("app").set({ adminUid: uid, createdAt: Date.now() });
+    }
+  }
+  // Registrazione rimasta a meta' (accesso creato, profilo mancante):
+  // con la stessa password si completa senza intervento in console.
+  async tryCompletePartialRegistration({ firstName, lastName, slug, password, role, photo, usernameData }) {
+    if (!usernameData || !usernameData.email) return null;
+    let cred = null;
+    try {
+      cred = await this.auth.signInWithEmailAndPassword(usernameData.email, password);
+    } catch (e) { return null; }
+    const profile = await this.db.collection("users").doc(cred.user.uid).get().catch(() => null);
+    if (profile && profile.exists) {
+      const data = profile.data();
+      if (data.slug !== slug) { await this.auth.signOut().catch(() => {}); return null; }
+      if (data.isAdmin) await this.ensureAdminMeta(cred.user.uid).catch(() => {});
+      this.meDoc = Object.assign({ id: cred.user.uid }, data);
+      return this.meDoc;
+    }
+    if (usernameData.uid && usernameData.uid !== cred.user.uid) {
+      await this.auth.signOut().catch(() => {});
+      return null;
+    }
+    try {
+      return await this.writeProfileAndIndex({
+        uid: cred.user.uid, email: usernameData.email, firstName, lastName, slug,
+        role, photo, isAdmin: slug === ADMIN_SLUG
+      });
+    } catch (e) {
+      await this.auth.signOut().catch(() => {});
+      return null;
+    }
+  }
   async register({ firstName, lastName, password, role, photo }) {
     firstName = firstName.trim(); lastName = lastName.trim();
     if (!firstName || !lastName) throw new Error("Scrivi nome e cognome.");
+    if (firstName.length >= 60 || lastName.length >= 60) {
+      throw new Error("Nome o cognome troppo lungo: accorcialo e riprova.");
+    }
     if (!password || password.length < 6) throw new Error("La password deve avere almeno 6 caratteri.");
     const slug = validNameParts(firstName, lastName);
     if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
     this.busyAuth = true;
     try {
-      const existing = await this.db.collection("usernames").doc(slug).get();
-      if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
-      let isAdmin = false;
-      if (slug === ADMIN_SLUG) {
-        const meta = await this.db.collection("meta").doc("app").get();
-        isAdmin = !meta.exists;
-        if (!isAdmin) throw new Error("L'account amministratore esiste già.");
+      // Controllo preliminare: se la lettura viene respinta (regole non
+      // aggiornate) non bloccare tutto qui; le scritture dopo l'accesso
+      // diranno la verita' e le regole Firestore restano l'autorita'.
+      let existing = null;
+      try {
+        existing = await this.db.collection("usernames").doc(slug).get();
+      } catch (e) {
+        if (!/permission-denied|insufficient permissions/i.test((e.code || "") + " " + (e.message || ""))) {
+          throw new Error(registrationError(e, slug));
+        }
+      }
+      if (existing && existing.exists) {
+        const recovered = await this.tryCompletePartialRegistration({
+          firstName, lastName, slug, password, role, photo, usernameData: existing.data()
+        });
+        if (recovered) return recovered;
+        if (slug !== ADMIN_SLUG) {
+          throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
+        }
+        // Nome amministratore occupato da una registrazione parziale:
+        // si prosegue e decidono le regole (se un admin vero esiste
+        // gia', la scrittura del profilo viene respinta).
       }
       // Email interna univoca: se un account falso viene eliminato, il vero
       // studente puo' registrarsi con lo stesso nome senza scontri con il
@@ -616,37 +702,29 @@ class FirebaseStore {
           cred = await this.auth.createUserWithEmailAndPassword(email, password);
         } catch (e) {
           if (e.code !== "auth/email-already-in-use" || attempt === 2) {
-            throw new Error(friendlyError(e, "Registrazione non riuscita. Riprova tra un attimo."));
+            throw new Error(registrationError(e, slug));
           }
         }
       }
-      const userDoc = {
-        firstName, lastName, slug, email,
-        role: isAdmin ? "student" : role,
-        status: isAdmin ? "approved" : "pending",
-        isAdmin, isClassRep: isAdmin, silenced: false,
-        photo: photo || "", createdAt: Date.now(), lastSeen: Date.now()
-      };
       try {
-        await this.db.collection("users").doc(cred.user.uid).set(userDoc);
-        await this.db.collection("usernames").doc(slug).set({ uid: cred.user.uid, email });
-        if (isAdmin) {
-          await this.db.collection("meta").doc("app").set({ adminUid: cred.user.uid, createdAt: Date.now() });
-        } else {
-          await this.notify(role === "teacher" ? "admin" : "reps",
-            firstName + " " + lastName + (role === "teacher"
-              ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
-              : " si è registrato e aspetta di essere approvato."), cred.user.uid);
-        }
+        return await this.writeProfileAndIndex({
+          uid: cred.user.uid, email, firstName, lastName, slug, role, photo,
+          isAdmin: slug === ADMIN_SLUG
+        });
       } catch (e) {
-        // Niente account a meta': se la scrittura fallisce, rimuovi l'accesso appena creato.
-        await this.db.collection("usernames").doc(slug).delete().catch(() => {});
+        // Pulizia sicura: cancella solo cio' che appartiene a questo
+        // tentativo, mai il nome di accesso di un altro account.
+        const indexDoc = await this.db.collection("usernames").doc(slug).get().catch(() => null);
+        const indexIsMine = !!(indexDoc && indexDoc.exists && indexDoc.data().uid === cred.user.uid);
+        const indexIsOthers = !!(indexDoc && indexDoc.exists && indexDoc.data().uid !== cred.user.uid);
+        if (indexIsMine) await this.db.collection("usernames").doc(slug).delete().catch(() => {});
         await this.db.collection("users").doc(cred.user.uid).delete().catch(() => {});
         await cred.user.delete().catch(() => {});
-        throw new Error(friendlyError(e, "Registrazione non riuscita. Riprova tra un attimo."));
+        if (indexIsOthers && slug !== ADMIN_SLUG) {
+          throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
+        }
+        throw new Error(registrationError(e, slug));
       }
-      this.meDoc = Object.assign({ id: cred.user.uid }, userDoc);
-      return this.meDoc;
     } finally {
       this.busyAuth = false;
       this.emit();
@@ -665,6 +743,18 @@ class FirebaseStore {
       const cred = await this.auth.signInWithEmailAndPassword(email, password);
       const profile = await this.db.collection("users").doc(cred.user.uid).get().catch(() => null);
       if (!profile || !profile.exists) {
+        // Registrazione rimasta a meta': se il nome di accesso punta a
+        // questo account, completa il profilo invece di respingerlo.
+        if (usernameDoc && usernameDoc.uid === cred.user.uid) {
+          try {
+            await this.writeProfileAndIndex({
+              uid: cred.user.uid, email: usernameDoc.email || email,
+              firstName: firstName.trim(), lastName: lastName.trim(), slug,
+              role: "student", photo: "", isAdmin: slug === ADMIN_SLUG
+            });
+            return cred.user;
+          } catch (e) { /* sotto: account non recuperabile da qui */ }
+        }
         // Account eliminato dai rappresentanti: l'accesso residuo non deve rientrare.
         await this.auth.signOut().catch(() => {});
         throw new Error("Questo account non esiste più. Se sei tu il vero studente, registrati di nuovo con il tuo nome.");
@@ -678,6 +768,7 @@ class FirebaseStore {
         await this.db.collection("usernames").doc(slug)
           .set({ uid: cred.user.uid, email: data.email || email }).catch(() => {});
       }
+      if (data.isAdmin) await this.ensureAdminMeta(cred.user.uid).catch(() => {});
       await this.db.collection("users").doc(cred.user.uid).update({ lastSeen: Date.now() }).catch(() => {});
       return cred.user;
     } catch (e) {
@@ -2185,7 +2276,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     slugifyName, fullName, validateRulePoints, computePoints, groupPoints,
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
-    isRepUser, canDeleteAccount, canSilenceUser, friendlyError,
+    isRepUser, canDeleteAccount, canSilenceUser, friendlyError, registrationError,
     notificationRelevant, LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }

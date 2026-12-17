@@ -72,11 +72,25 @@ service cloud.firestore {
       allow list: if false;
       allow create: if docId == 'app'
         && signedIn()
+        && request.resource.data.keys().hasOnly(['adminUid', 'createdAt'])
         && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.createdAt is int
         && myDocExists()
         && me().slug == 'simone.rusticali'
         && me().isAdmin == true;
-      allow update, delete: if false;
+      // Completamento/recupero: se il profilo amministratore indicato
+      // non esiste piu' (registrazione rimasta a meta'), il nuovo
+      // amministratore puo' aggiornare il segnaposto su se stesso.
+      allow update: if docId == 'app'
+        && signedIn()
+        && request.resource.data.keys().hasOnly(['adminUid', 'createdAt'])
+        && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.createdAt is int
+        && myDocExists()
+        && me().slug == 'simone.rusticali'
+        && me().isAdmin == true
+        && !exists(/databases/$(database)/documents/users/$(resource.data.adminUid));
+      allow delete: if false;
     }
 
     // Indice nome.cognome -> account, per accedere con nome e cognome
@@ -97,7 +111,17 @@ service cloud.firestore {
           && request.resource.data.uid is string
           && request.resource.data.email is string
         );
-      allow update: if isAdmin();
+      // Aggiornamento: Simone, oppure recupero di un nome rimasto
+      // orfano (il profilo a cui puntava non esiste piu').
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && request.resource.data.uid == request.auth.uid
+          && myDocExists()
+          && me().slug == slug
+          && request.resource.data.email == me().email
+          && !exists(/databases/$(database)/documents/users/$(resource.data.uid))
+        );
       allow delete: if isAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid)
         || canDeleteAccount(resource.data.uid);
@@ -142,7 +166,13 @@ service cloud.firestore {
             && request.resource.data.status == 'approved'
             && request.resource.data.isAdmin == true
             && request.resource.data.isClassRep == true
-            && !exists(/databases/$(database)/documents/meta/app)
+            && (
+              !exists(/databases/$(database)/documents/meta/app)
+              // Stesso account che completa una registrazione parziale.
+              || get(/databases/$(database)/documents/meta/app).data.adminUid == userId
+              // Segnaposto orfano: il profilo admin indicato non esiste.
+              || !exists(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/meta/app).data.adminUid))
+            )
           )
         );
 
@@ -175,8 +205,10 @@ service cloud.firestore {
           && request.resource.data.status in ['pending', 'approved', 'rejected']
         );
 
+      // Ognuno puo' cancellare il proprio profilo: serve alla pulizia
+      // di una registrazione fallita a meta' (anche amministratore).
       allow delete: if canDeleteAccountData(resource.data)
-        || (signedIn() && request.auth.uid == userId && resource.data.isAdmin == false);
+        || (signedIn() && request.auth.uid == userId);
     }
 
     match /rules/{ruleId} {
