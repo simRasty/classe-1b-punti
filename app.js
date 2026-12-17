@@ -71,6 +71,14 @@ function friendlyError(error, fallback) {
   if (/^(auth|firestore|storage)\//.test(code)) return fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
   return message || fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
 }
+function operationError(error, permissionMessage) {
+  const code = error && error.code ? String(error.code) : "";
+  const message = error && error.message ? String(error.message) : "";
+  if (/permission-denied|insufficient permissions/i.test(code + " " + message)) {
+    return new Error(permissionMessage);
+  }
+  return error;
+}
 function registrationError(error, slug) {
   const code = error && error.code ? String(error.code) : "";
   const message = error && error.message ? String(error.message) : "";
@@ -323,11 +331,16 @@ class LocalStore {
   }
   async ensureDefaultRules() {
     const me = this.requireMe();
-    if (!isRepUser(me) || this.data.rules.length) return false;
+    if (!isRepUser(me)) throw new Error("Solo Simone o un rappresentante può creare le regole di esempio.");
     const now = Date.now();
-    this.data.rules = DEFAULT_RULES.map((r) => Object.assign({}, r, {
-      createdBy: me.id, createdByName: fullName(me), createdAt: now
-    }));
+    const titles = new Set(this.data.rules.map((r) => r.title.trim().toLowerCase()));
+    DEFAULT_RULES.forEach((r) => {
+      if (!this.data.rules.some((x) => x.id === r.id) && !titles.has(r.title.trim().toLowerCase())) {
+        this.data.rules.push(Object.assign({}, r, {
+          createdBy: me.id, createdByName: fullName(me), createdAt: now
+        }));
+      }
+    });
     this.save(); this.emit();
     return true;
   }
@@ -599,6 +612,11 @@ class FirebaseStore {
       readBy: [createdBy], createdAt: Date.now()
     });
   }
+  async notifySafe(audience, text, createdBy, toUserId) {
+    // La notifica e' secondaria: se fallisce, l'operazione principale
+    // gia' riuscita (regola creata, approvazione, azione...) resta valida.
+    try { await this.notify(audience, text, createdBy, toUserId); } catch (e) {}
+  }
   async writeProfileAndIndex({ uid, email, firstName, lastName, slug, role, photo, isAdmin }) {
     const userDoc = {
       firstName, lastName, slug, email,
@@ -613,7 +631,7 @@ class FirebaseStore {
     if (isAdmin) {
       await this.db.collection("meta").doc("app").set({ adminUid: uid, createdAt: Date.now() });
     } else {
-      await this.notify(role === "teacher" ? "admin" : "reps",
+      await this.notifySafe(role === "teacher" ? "admin" : "reps",
         firstName + " " + lastName + (role === "teacher"
           ? " si è registrato come professore/professoressa e aspetta l'approvazione di Simone."
           : " si è registrato e aspetta di essere approvato."), uid);
@@ -831,14 +849,31 @@ class FirebaseStore {
     const target = this.collections.users.find((u) => u.id === userId);
     if (!target) throw new Error("Account non trovato.");
     if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
-    await this.deleteAccountData(target);
+    try { await this.deleteAccountData(target); }
+    catch (e) { throw operationError(e, "Account non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
   }
   async ensureDefaultRules() {
     const me = this.requireMe();
-    if (!isRepUser(me) || !this.rulesLoaded || this.collections.rules.length) return false;
+    if (!isRepUser(me)) throw new Error("Solo Simone o un rappresentante può creare le regole di esempio.");
+    let snap;
+    try {
+      // Lettura fresca dal database: non dipendere dall'elenco in memoria,
+      // che potrebbe non essere ancora arrivato o essere rimasto vuoto.
+      snap = await this.db.collection("rules").get();
+    } catch (e) {
+      throw operationError(e, "Non riesco a leggere le regole dal database. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+    }
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+    const existingTitles = new Set(snap.docs.map((d) =>
+      String(d.data().title || "").trim().toLowerCase()));
+    // Crea solo quelle mancanti: set su un documento esistente sarebbe
+    // un aggiornamento, che le regole di sicurezza vietano.
+    const missing = DEFAULT_RULES.filter((r) =>
+      !existingIds.has(r.id) && !existingTitles.has(r.title.trim().toLowerCase()));
+    if (!missing.length) return true;
     const now = Date.now();
     const batch = this.db.batch();
-    DEFAULT_RULES.forEach((r) => {
+    missing.forEach((r) => {
       batch.set(this.db.collection("rules").doc(r.id), {
         title: r.title, points: r.points,
         createdBy: me.id, createdByName: fullName(me), createdAt: now
@@ -847,9 +882,7 @@ class FirebaseStore {
     try {
       await batch.commit();
     } catch (e) {
-      const existing = await this.db.collection("rules").limit(1).get().catch(() => null);
-      if (existing && !existing.empty) return true;
-      throw e;
+      throw operationError(e, "Regole di esempio non create: il database ha rifiutato la scrittura. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
     }
     return true;
   }
@@ -875,8 +908,9 @@ class FirebaseStore {
     const me = this.requireMe();
     const target = this.collections.users.find((u) => u.id === userId);
     if (!canApproveUser(me, target)) throw new Error("Non hai il permesso di approvare questa persona.");
-    await this.db.collection("users").doc(userId).update({ status });
-    await this.notify("user", status === "approved"
+    try { await this.db.collection("users").doc(userId).update({ status }); }
+    catch (e) { throw operationError(e, "Approvazione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
+    await this.notifySafe("user", status === "approved"
       ? "Il tuo account è stato approvato. Benvenuto in Classe 1B!"
       : "La tua registrazione non è stata approvata.", me.id, userId);
   }
@@ -887,8 +921,9 @@ class FirebaseStore {
     if (!target || target.role !== "student" || target.status !== "approved" || target.isAdmin) {
       throw new Error("Puoi nominare rappresentante solo uno studente approvato.");
     }
-    await this.db.collection("users").doc(userId).update({ isClassRep: !target.isClassRep });
-    await this.notify("user", !target.isClassRep
+    try { await this.db.collection("users").doc(userId).update({ isClassRep: !target.isClassRep }); }
+    catch (e) { throw operationError(e, "Rappresentante non aggiornato: il database ha rifiutato la modifica. Solo Simone può nominare o togliere i rappresentanti."); }
+    await this.notifySafe("user", !target.isClassRep
       ? "Simone ti ha nominato rappresentante di classe."
       : "Non sei più rappresentante di classe.", me.id, userId);
   }
@@ -896,8 +931,9 @@ class FirebaseStore {
     const me = this.requireMe();
     const target = this.collections.users.find((u) => u.id === userId);
     if (!canSilenceUser(me, target)) throw new Error("Non hai il permesso di silenziare questa persona.");
-    await this.db.collection("users").doc(userId).update({ silenced: !target.silenced });
-    await this.notify("user", !target.silenced
+    try { await this.db.collection("users").doc(userId).update({ silenced: !target.silenced }); }
+    catch (e) { throw operationError(e, "Silenziamento non salvato: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova."); }
+    await this.notifySafe("user", !target.silenced
       ? "Sei stato silenziato: per ora non puoi segnalare azioni."
       : "Puoi di nuovo segnalare azioni.", me.id, userId);
   }
@@ -914,12 +950,16 @@ class FirebaseStore {
       const existing = await this.db.collection("usernames").doc(slug).get();
       if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome.");
     }
-    await this.db.collection("users").doc(userId).update({
-      firstName: firstName.trim(), lastName: lastName.trim(), slug
-    });
-    if (slug !== target.slug) {
-      await this.db.collection("usernames").doc(slug).set({ uid: userId, email: target.email });
-      await this.db.collection("usernames").doc(target.slug).delete().catch(() => {});
+    try {
+      await this.db.collection("users").doc(userId).update({
+        firstName: firstName.trim(), lastName: lastName.trim(), slug
+      });
+      if (slug !== target.slug) {
+        await this.db.collection("usernames").doc(slug).set({ uid: userId, email: target.email });
+        await this.db.collection("usernames").doc(target.slug).delete().catch(() => {});
+      }
+    } catch (e) {
+      throw operationError(e, "Nome non corretto: il database ha rifiutato la modifica. Solo Simone può correggere i nomi degli altri.");
     }
   }
   async createRule(title, points) {
@@ -931,16 +971,22 @@ class FirebaseStore {
     if (this.collections.rules.some((r) => r.title.trim().toLowerCase() === title.toLowerCase())) {
       throw new Error("Questa regola esiste già nel regolamento.");
     }
-    const ref = await this.db.collection("rules").add({
-      title, points, createdBy: me.id, createdByName: fullName(me), createdAt: Date.now()
-    });
-    await this.notify("all", "Nuova regola nel regolamento: " + title + " (" + fmtPoints(points) + " punti).", me.id);
+    let ref;
+    try {
+      ref = await this.db.collection("rules").add({
+        title, points, createdBy: me.id, createdByName: fullName(me), createdAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Regola non aggiunta: il database ha rifiutato la scrittura. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+    }
+    await this.notifySafe("all", "Nuova regola nel regolamento: " + title + " (" + fmtPoints(points) + " punti).", me.id);
     return { id: ref.id, title, points };
   }
   async deleteRule(ruleId) {
     const me = this.requireMe();
     if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare una regola.");
-    await this.db.collection("rules").doc(ruleId).delete();
+    try { await this.db.collection("rules").doc(ruleId).delete(); }
+    catch (e) { throw operationError(e, "Regola non eliminata: il database ha rifiutato la modifica. Solo Simone può eliminare le regole."); }
   }
   async reportAction(targetId, ruleId, note) {
     const me = this.requireMe();
@@ -951,14 +997,17 @@ class FirebaseStore {
     if (!target || target.status !== "approved" || target.role !== "student") throw new Error("Scegli un compagno valido.");
     if (target.id === me.id) throw new Error("Non puoi segnalare un'azione per te stesso.");
     if (!rule) throw new Error("Scegli una regola dal regolamento.");
-    const ref = await this.db.collection("actions").add({
+    let ref;
+    try { ref = await this.db.collection("actions").add({
       reporterId: me.id, reporterName: fullName(me),
       targetId: target.id, targetName: fullName(target),
       ruleId: rule.id, ruleTitle: rule.title, points: rule.points,
       note: String(note || "").trim().slice(0, 240),
       status: "pending", createdAt: Date.now(), decidedBy: null, decidedByName: "", decidedAt: null
-    });
-    await this.notify("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
+    }); } catch (e) {
+      throw operationError(e, "Azione non inviata: il database ha rifiutato la scrittura. Controlla di essere uno studente approvato e non silenziato, poi riprova.");
+    }
+    await this.notifySafe("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
       ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
     return { id: ref.id };
   }
@@ -967,14 +1016,18 @@ class FirebaseStore {
     if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
     const action = this.collections.actions.find((a) => a.id === actionId);
     if (!action || action.status !== "pending") throw new Error("Questa azione non è più in attesa.");
-    await this.db.collection("actions").doc(actionId).update({
-      status: decision, decidedBy: me.id, decidedByName: fullName(me), decidedAt: Date.now()
-    });
+    try {
+      await this.db.collection("actions").doc(actionId).update({
+        status: decision, decidedBy: me.id, decidedByName: fullName(me), decidedAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Decisione non salvata: il database ha rifiutato la modifica. Controlla di essere entrato come Simone o rappresentante, poi riprova.");
+    }
     if (decision === "approved") {
-      await this.notify("all", action.reporterName + " ha segnalato un'azione per " + action.targetName +
+      await this.notifySafe("all", action.reporterName + " ha segnalato un'azione per " + action.targetName +
         ": " + action.ruleTitle + " (" + fmtPoints(action.points) + " punti). Approvata.", me.id);
     } else {
-      await this.notify("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle + ") non è stata approvata.", me.id, action.reporterId);
+      await this.notifySafe("user", "La tua segnalazione per " + action.targetName + " (" + action.ruleTitle + ") non è stata approvata.", me.id, action.reporterId);
     }
   }
   async createGroup(name) {
@@ -982,9 +1035,14 @@ class FirebaseStore {
     if (!isAdminUser(me)) throw new Error("Solo Simone può creare i gruppi.");
     name = String(name || "").trim();
     if (!name) throw new Error("Scrivi il nome del gruppo.");
-    const ref = await this.db.collection("groups").add({
-      name, leaderId: "", memberIds: [], createdAt: Date.now()
-    });
+    let ref;
+    try {
+      ref = await this.db.collection("groups").add({
+        name, leaderId: "", memberIds: [], createdAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Gruppo non creato: il database ha rifiutato la scrittura. Solo Simone può creare i gruppi.");
+    }
     return { id: ref.id, name };
   }
   async updateGroup(groupId, { name, memberIds, leaderId }) {
@@ -996,7 +1054,8 @@ class FirebaseStore {
     if (!isAdminUser(me)) {
       const cleanName = String(name || "").trim();
       if (!cleanName) throw new Error("Il nome del gruppo non può essere vuoto.");
-      await this.db.collection("groups").doc(groupId).update({ name: cleanName });
+      try { await this.db.collection("groups").doc(groupId).update({ name: cleanName }); }
+      catch (e) { throw operationError(e, "Nome del gruppo non cambiato: il database ha rifiutato la modifica. Può cambiarlo solo Simone o il rappresentante del gruppo."); }
       return;
     }
     const batch = this.db.batch();
@@ -1028,12 +1087,14 @@ class FirebaseStore {
       update.leaderId = "";
     }
     batch.update(this.db.collection("groups").doc(groupId), update);
-    await batch.commit();
+    try { await batch.commit(); }
+    catch (e) { throw operationError(e, "Gruppo non salvato: il database ha rifiutato la modifica. Solo Simone può assegnare le persone ai gruppi."); }
   }
   async deleteGroup(groupId) {
     const me = this.requireMe();
     if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare un gruppo.");
-    await this.db.collection("groups").doc(groupId).delete();
+    try { await this.db.collection("groups").doc(groupId).delete(); }
+    catch (e) { throw operationError(e, "Gruppo non eliminato: il database ha rifiutato la modifica. Solo Simone può eliminare i gruppi."); }
   }
   async markNotificationsRead() {
     const me = this.me();
@@ -1189,12 +1250,12 @@ function restoreFormState(state) {
 }
 function maybeSeedDefaultRules() {
   if (!S || !S.me || S.me.status !== "approved" || !isRepUser(S.me)) return;
-  if (!S.rulesLoaded || S.rules.length) return;
+  if (S.rules.length) return;
   if (seedingRulesFor === S.me.id) return;
   seedingRulesFor = S.me.id;
   store.ensureDefaultRules().catch(() => {
     seedingRulesFor = "";
-    showToast("Regole", "Non sono riuscito a creare le regole di esempio. Puoi aggiungerle da Altro, poi Regole.");
+    showToast("Regole", "Non sono riuscito a creare le regole di esempio. Puoi crearle da Altro, poi Regole, con il pulsante Crea le 4 regole di esempio.");
   });
 }
 function render() {
@@ -1295,7 +1356,8 @@ function renderHeader() {
 }
 function authView() {
   const isLogin = authTab === "login";
-  return '<section class="card center-card">' +
+  return '<section class="card center-card auth-card">' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=5" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1384,7 +1446,9 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=5" alt="">' +
+    '<span class="hero-label">Classe 1B</span></div>';
+  html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
     '<div class="summary-points"><div class="num' + (myPoints < 0 ? " negative" : "") + '">' + myPoints + "</div>" +
     '<div class="label">I tuoi punti</div></div>' +
@@ -1486,14 +1550,14 @@ function aggiungiAzioneView() {
     return html + '<section class="card"><div class="error-box" style="margin:0">' +
       "Sei silenziato: per ora non puoi aggiungere azioni. Parlane con un rappresentante.</div></section>";
   }
-  if (!S.rulesLoaded) {
+  if (!S.rules.length && !S.rulesLoaded && !isRepUser(S.me)) {
     return html + '<section class="card"><div class="empty">Sto caricando le regole…</div></section>';
   }
   if (!S.rules.length) {
     if (isRepUser(S.me)) {
       return html + '<section class="card"><p class="muted">Non ci sono ancora regole. ' +
         "Creo quelle di esempio, poi potrai cambiarle da Altro, poi Regole.</p>" +
-        '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le regole di esempio</button></div></section>';
+        '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le 4 regole di esempio</button></div></section>';
     }
     return html + '<section class="card"><div class="empty">Le regole non sono ancora pronte. ' +
       "Chiedi a un rappresentante di aggiungerle.</div></section>";
@@ -1533,7 +1597,7 @@ function altroView() {
     row("cronologia", "Cronologia", "Le azioni approvate e i punti dati o tolti.") +
     row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
     (isRepUser(S.me)
-      ? row("gestione", "Gestione", "Approva registrazioni e azioni, elimina account finti.",
+      ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
           (pending.registrations + pending.actions) || "")
       : "") +
     "</div>";
@@ -1587,9 +1651,9 @@ function regolamentoView() {
   let html = screenHead("regolamento", "Regole",
     "Ogni regola vale da -15 a +15 punti, dopo l'approvazione di un rappresentante.");
   if (isRepUser(S.me)) html += ruleFormCard();
-  if (S.rulesLoaded && !S.rules.length && isRepUser(S.me)) {
+  if (!S.rules.length && isRepUser(S.me)) {
     html += '<section class="card"><p class="muted">Non ci sono ancora regole.</p>' +
-      '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le regole di esempio</button></div></section>';
+      '<div class="actions-row"><button type="button" data-action="seed-rules">Crea le 4 regole di esempio</button></div></section>';
   }
   html += '<section class="card"><h2>Azioni positive</h2>' +
     (positive.length ? '<div class="list">' + positive.map(ruleRow).join("") + "</div>"
@@ -1757,8 +1821,8 @@ function gestioneView() {
     .sort((a, b) => a.createdAt - b.createdAt);
   const accounts = S.users.slice().sort((a, b) =>
     fullName(a).localeCompare(fullName(b), "it"));
-  let html = screenHead("gestione", "Gestione",
-    "Approva registrazioni e azioni. Elimina gli account finti o sbagliati.");
+  let html = screenHead("gestione", "Gestione classe",
+    "Qui gestisci gli account degli altri: approvazioni, azioni e account finti.");
   html += '<section class="card"><h2>Registrazioni da approvare (' + pendingUsers.length + ")</h2>";
   if (!pendingUsers.length) {
     html += '<div class="empty">Nessuna registrazione in attesa.</div>';
@@ -1800,7 +1864,7 @@ function profiloView() {
   const photo = profilePhotoDraft !== null ? profilePhotoDraft : me.photo;
   const points = computePoints(S.users, S.actions);
   const g = groupOfUser(S.groups, me.id);
-  return screenHead("profilo", "Il tuo profilo", "Foto, password e uscita dall'account.") +
+  return screenHead("profilo", "Il tuo account", "Foto, password, uscita ed eliminazione del tuo account.") +
     '<section class="card"><div class="photo-row" style="margin-top:0">' +
     avatarHtml(Object.assign({}, me, { photo }), "large", true) +
     '<div style="min-width:0"><div class="row-title"><span class="name-text" style="font-size:18px">' +
@@ -1831,6 +1895,11 @@ function profiloView() {
     '<section class="card"><h2>Uscita</h2>' +
     '<p class="muted">Se esci, per rientrare servono nome, cognome e password.</p>' +
     '<div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div></section>' +
+    (me.isAdmin ? "" :
+      '<section class="card"><h2>Elimina il tuo account</h2>' +
+      '<p class="muted">Spariscono il tuo profilo, i tuoi punti, le tue azioni e le tue notifiche. ' +
+      'Questa cosa non si può annullare.</p>' +
+      '<div class="actions-row"><button type="button" class="danger" data-action="delete-own-account">Elimina il mio account</button></div></section>') +
     '<p class="credit">Ideata e creata da Simone Rusticali</p>';
 }
 function confirmDialog({ title, message, confirmLabel, danger }) {
@@ -1934,18 +2003,32 @@ function bindAuthPhoto() {
 }
 
 /* ---------------- Toast e notifiche ---------------- */
+// Un solo pop-up alla volta: il nuovo sostituisce subito il precedente,
+// senza pila e senza coda. Le notifiche vere restano in Notifiche.
+let toastTimer = null;
+let toastLeaveTimer = null;
+function hideToast() {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (toastLeaveTimer) { clearTimeout(toastLeaveTimer); toastLeaveTimer = null; }
+  const box = document.getElementById("toasts");
+  if (box) box.replaceChildren();
+}
 function showToast(title, text) {
   const box = document.getElementById("toasts");
   if (!box) return;
+  hideToast();
   const el = document.createElement("div");
   el.className = "toast";
-  el.innerHTML = "<strong>" + esc(title) + "</strong>" + esc(text);
-  el.addEventListener("click", () => el.remove());
+  el.setAttribute("role", "status");
+  el.title = "Tocca per chiudere";
+  el.innerHTML = "<strong>" + esc(title) + "</strong>" +
+    '<span class="toast-text">' + esc(text) + "</span>";
+  el.addEventListener("click", hideToast);
   box.appendChild(el);
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     el.classList.add("leaving");
-    setTimeout(() => el.remove(), 350);
-  }, 5200);
+    toastLeaveTimer = setTimeout(hideToast, 200);
+  }, 3500);
 }
 function checkNewNotifications() {
   if (!S || !S.me) { seenNotificationIds = null; lastMeId = null; return; }
@@ -1955,17 +2038,26 @@ function checkNewNotifications() {
     return;
   }
   if (!seenNotificationIds) seenNotificationIds = new Set();
+  const fresh = [];
   S.notifications.forEach((n) => {
     if (seenNotificationIds.has(n.id)) return;
     seenNotificationIds.add(n.id);
     if (notificationRelevant(n, S.me) && !(n.readBy || []).includes(S.me.id)) {
-      showToast("Classe 1B", n.text);
-      Sound.notify();
-      if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-        try { new Notification("Classe 1B", { body: n.text }); } catch (e) {}
-      }
+      fresh.push(n);
     }
   });
+  if (!fresh.length) return;
+  // Anche se arrivano insieme, un solo pop-up e un solo suono:
+  // l'elenco completo resta nella sezione Notifiche.
+  const latest = fresh[fresh.length - 1];
+  const text = fresh.length === 1
+    ? latest.text
+    : fresh.length + " nuove notifiche. Le trovi in Altro, poi Notifiche.";
+  showToast("Classe 1B", text);
+  Sound.notify();
+  if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+    try { new Notification("Classe 1B", { body: text }); } catch (e) {}
+  }
 }
 
 /* ---------------- Eventi ---------------- */
@@ -2002,7 +2094,7 @@ function bindEvents() {
       }
       else if (action === "seed-rules") {
         seedingRulesFor = "";
-        await run(() => store.ensureDefaultRules(), "Regole di esempio create.");
+        await run(() => store.ensureDefaultRules(), "Regole di esempio pronte.");
         render();
       }
       else if (action === "auth-tab") { authTab = btn.dataset.tab; authError = ""; render(); }
@@ -2024,6 +2116,16 @@ function bindEvents() {
           confirmLabel: "Sì, elimina", danger: true
         });
         if (ok) await run(() => store.deleteOwnRegistration());
+      }
+      else if (action === "delete-own-account") {
+        const ok = await confirmDialog({
+          title: "Eliminare il tuo account?",
+          message: "Sei sicuro davvero di voler eliminare il tuo account? Spariscono profilo, punti, azioni e notifiche. Non si può annullare.",
+          confirmLabel: "Sì, elimina il mio account", danger: true
+        });
+        if (!ok) return;
+        profilePhotoDraft = null; authTab = "login"; currentView = "home";
+        await run(() => store.deleteOwnRegistration(), "Il tuo account è stato eliminato.");
       }
       else if (action === "approve-user") {
         await run(() => store.setUserStatus(id, "approved"), "Account approvato.");
@@ -2277,6 +2379,7 @@ if (typeof module !== "undefined" && module.exports) {
     slugifyName, fullName, validateRulePoints, computePoints, groupPoints,
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
     isRepUser, canDeleteAccount, canSilenceUser, friendlyError, registrationError,
-    notificationRelevant, LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
+    notificationRelevant, operationError, showToast, hideToast,
+    LocalStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }
