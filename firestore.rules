@@ -5,15 +5,27 @@ rules_version = '2';
 //
 // Idee principali:
 // - Simone Rusticali, registrandosi per primo, diventa amministratore.
-// - Gli studenti in attesa vengono approvati dai rappresentanti o da Simone.
-// - Il professore / la professoressa viene approvato solo da Simone.
-// - Le regole le creano solo i rappresentanti (e Simone), punti da -15 a +15.
+// - I rappresentanti hanno gli stessi poteri dell'amministratore,
+//   tranne nominare o togliere altri rappresentanti ed eliminare
+//   account: quelle due cose le fa solo Simone/amministratore.
+// - Studenti e professore/professoressa in attesa vengono approvati
+//   dai rappresentanti di classe.
+// - Le regole le creano, modificano ed eliminano solo i rappresentanti
+//   (e Simone), punti da -15 a +15 senza zero. Modificare una regola
+//   vale per le azioni future: quelle gia' approvate conservano i punti.
+// - Comunicazioni in Home: le scrivono i rappresentanti, le leggono
+//   solo gli studenti approvati; la professoressa non le legge.
+// - Un'azione sbagliata la tolgono i rappresentanti (anche approvata,
+//   i punti spariscono) oppure lo studente che l'ha segnalata, solo
+//   finche' e' ancora in attesa.
 // - Le azioni si aggiungono dalla lista Persone: le segnala qualsiasi
 //   studente approvato non silenziato, ma i punti contano solo dopo
 //   l'approvazione di un rappresentante.
-// - I rappresentanti eliminano account studente finti o sbagliati
-//   (non altri rappresentanti, non il professore, mai l'amministratore);
-//   Simone puo' eliminare chiunque tranne se stesso. L'eliminazione
+// - Solo Simone/amministratore elimina account finti o sbagliati
+//   (studenti, rappresentanti e professoressa), mai se stesso e mai
+//   l'amministratore. Nessuno elimina il proprio account approvato;
+//   resta solo la pulizia interna, senza interfaccia, di una propria
+//   registrazione ancora in attesa/incompleta. L'eliminazione
 //   rimuove profilo, nome di accesso, azioni, notifiche e gruppi.
 //   L'account Firebase Auth altrui non si puo' cancellare dal browser:
 //   resta senza profilo e l'app gli impedisce di rientrare; le nuove
@@ -57,17 +69,30 @@ service cloud.firestore {
     function targetUser(uid) {
       return get(/databases/$(database)/documents/users/$(uid)).data;
     }
-    // Chi puo' eliminare un account con questi dati:
-    // Simone chiunque tranne l'amministratore; un rappresentante solo
-    // uno studente che non sia rappresentante.
+    // Solo Simone/amministratore elimina un account altrui.
+    // Rappresentanti, studenti e professoressa non eliminano account.
     function canDeleteAccountData(data) {
-      return data.isAdmin == false
-        && (isAdmin()
-          || (isRep() && data.role == 'student' && data.isClassRep == false));
+      return isAdmin() && data.isAdmin == false;
+    }
+    function isApprovedStudent() {
+      return isApproved() && me().role == 'student';
     }
     function canDeleteAccount(uid) {
-      return exists(/databases/$(database)/documents/users/$(uid))
+      return request.auth.uid != uid
+        && exists(/databases/$(database)/documents/users/$(uid))
         && canDeleteAccountData(targetUser(uid));
+    }
+    // Pulizia interna senza interfaccia di una registrazione rimasta
+    // incompleta: solo il proprio profilo ancora in attesa, mai un
+    // account approvato, rifiutato o amministratore.
+    function ownPendingProfile() {
+      return signedIn() && myDocExists()
+        && me().isAdmin == false
+        && me().status == 'pending';
+    }
+    function ownPendingCleanup() {
+      return ownPendingProfile()
+        && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
     // Segnaposto: dice se l'amministratore e' gia' stato creato.
@@ -109,15 +134,32 @@ service cloud.firestore {
           && me().slug == slug
           && request.resource.data.email == me().email
         )
-        // Simone corregge un nome: crea il nuovo nome di accesso per l'altro.
+        // Un rappresentante corregge un nome: crea il nuovo nome di
+        // accesso solo se, nello stesso lotto, il profilo di quella
+        // persona passa davvero a questo nome con la stessa email.
         || (
-          isAdmin()
+          isRep()
           && request.resource.data.uid is string
           && request.resource.data.email is string
+          && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.slug == slug
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.email
+               == request.resource.data.email
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.isAdmin == false
         );
-      // Aggiornamento: Simone, oppure recupero di un nome rimasto
-      // orfano (il profilo a cui puntava non esiste piu').
-      allow update: if isAdmin()
+      // Aggiornamento: rappresentanti (stesso controllo sul profilo
+      // dopo il lotto), oppure recupero di un nome rimasto orfano
+      // (il profilo a cui puntava non esiste piu').
+      allow update: if (
+          isRep()
+          && request.resource.data.uid is string
+          && request.resource.data.email is string
+          && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.slug == slug
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.email
+               == request.resource.data.email
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.isAdmin == false
+        )
         || (
           signedIn()
           && request.resource.data.uid == request.auth.uid
@@ -126,9 +168,17 @@ service cloud.firestore {
           && request.resource.data.email == me().email
           && !exists(/databases/$(database)/documents/users/$(resource.data.uid))
         );
-      allow delete: if isAdmin()
-        || (signedIn() && resource.data.uid == request.auth.uid)
-        || canDeleteAccount(resource.data.uid);
+      // Cancellazione: eliminazione account solo da amministratore,
+      // pulizia interna della propria registrazione in attesa nello
+      // stesso lotto, oppure vecchio nome liberato da una correzione
+      // nome dei rappresentanti (il profilo resta, con nome diverso).
+      allow delete: if canDeleteAccount(resource.data.uid)
+        || (resource.data.uid == request.auth.uid && ownPendingCleanup())
+        || (
+          isRep()
+          && existsAfter(/databases/$(database)/documents/users/$(resource.data.uid))
+          && getAfter(/databases/$(database)/documents/users/$(resource.data.uid)).data.slug != slug
+        );
     }
 
     match /users/{userId} {
@@ -195,24 +245,41 @@ service cloud.firestore {
           && request.resource.data.email == resource.data.email
           && validPhoto(request.resource.data.photo)
         )
-        // I rappresentanti approvano/rifiutano gli studenti e silenziano.
-        // Il professore lo approva solo Simone (regola qui sopra).
+        // I rappresentanti approvano/rifiutano studenti e professoressa,
+        // silenziano e correggono i nomi. Mai su se stessi, mai su un
+        // altro rappresentante, mai sull'amministratore; ruolo, email,
+        // foto e grado di rappresentante non cambiano da qui.
         || (
           isRep()
-          && resource.data.role == 'student'
+          && request.auth.uid != userId
           && resource.data.isAdmin == false
           && resource.data.isClassRep == false
           && request.resource.data.role == resource.data.role
           && request.resource.data.isAdmin == resource.data.isAdmin
           && request.resource.data.isClassRep == resource.data.isClassRep
-          && changedOnly(['status', 'silenced'])
+          && request.resource.data.email == resource.data.email
+          && changedOnly(['status', 'silenced', 'firstName', 'lastName', 'slug'])
           && request.resource.data.status in ['pending', 'approved', 'rejected']
+          && request.resource.data.silenced is bool
+          && request.resource.data.firstName is string
+          && request.resource.data.firstName.size() > 0
+          && request.resource.data.firstName.size() < 60
+          && request.resource.data.lastName is string
+          && request.resource.data.lastName.size() > 0
+          && request.resource.data.lastName.size() < 60
+          && request.resource.data.slug is string
+          && request.resource.data.slug.size() > 0
+          && request.resource.data.slug != 'simone.rusticali'
         );
 
-      // Ognuno puo' cancellare il proprio profilo: serve alla pulizia
-      // di una registrazione fallita a meta' (anche amministratore).
-      allow delete: if canDeleteAccountData(resource.data)
-        || (signedIn() && request.auth.uid == userId);
+      // Solo l'amministratore elimina account altrui non amministratori.
+      // Unica eccezione interna senza interfaccia: la pulizia della
+      // propria registrazione ancora in attesa/incompleta.
+      allow delete: if (request.auth.uid != userId
+          && canDeleteAccountData(resource.data))
+        || (request.auth.uid == userId
+          && resource.data.isAdmin == false
+          && resource.data.status == 'pending');
     }
 
     match /rules/{ruleId} {
@@ -230,8 +297,18 @@ service cloud.firestore {
         && request.resource.data.points >= -15
         && request.resource.data.points <= 15
         && request.resource.data.createdAt is int;
-      allow update: if false;
-      allow delete: if isAdmin();
+      // Modifica titolo/punti: solo rappresentanti, solo quei campi.
+      // Le azioni gia' approvate conservano i punti salvati in loro.
+      allow update: if isRep()
+        && changedOnly(['title', 'points'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() < 120
+        && request.resource.data.points is int
+        && request.resource.data.points != 0
+        && request.resource.data.points >= -15
+        && request.resource.data.points <= 15;
+      allow delete: if isRep();
     }
 
     match /actions/{actionId} {
@@ -269,24 +346,43 @@ service cloud.firestore {
         && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
         && request.resource.data.status in ['approved', 'rejected', 'duplicate']
         && request.resource.data.decidedBy == request.auth.uid;
-      // Pulizia quando un account viene eliminato (o il proprio, se rifiutato).
-      allow delete: if isAdmin()
+      // Togliere un'azione sbagliata: i rappresentanti sempre (anche
+      // approvata: i punti spariscono); uno studente solo le proprie
+      // segnalazioni ancora in attesa. La professoressa mai.
+      // Pulizia collegata a eliminazione account: solo amministratore,
+      // oppure pulizia interna della propria registrazione in attesa.
+      allow delete: if isRep()
+        || (isApprovedStudent()
+            && resource.data.status == 'pending'
+            && resource.data.reporterId == request.auth.uid)
         || canDeleteAccount(resource.data.targetId)
         || canDeleteAccount(resource.data.reporterId)
-        || (signedIn() && (resource.data.targetId == request.auth.uid
-            || resource.data.reporterId == request.auth.uid));
+        || ((resource.data.targetId == request.auth.uid
+                || resource.data.reporterId == request.auth.uid)
+            && ownPendingCleanup());
     }
 
     match /groups/{groupId} {
       allow get, list: if isApproved();
-      allow create: if isAdmin()
+      allow create: if isRep()
         && request.resource.data.keys().hasOnly(['name', 'leaderId', 'memberIds', 'createdAt'])
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() < 80
+        && request.resource.data.leaderId is string
         && request.resource.data.memberIds is list
-        && request.resource.data.memberIds.size() < 80;
-      allow update: if isAdmin()
+        && request.resource.data.memberIds.size() < 80
+        && request.resource.data.createdAt is int;
+      allow update: if (
+          isRep()
+          && changedOnly(['name', 'leaderId', 'memberIds'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() < 80
+          && request.resource.data.leaderId is string
+          && request.resource.data.memberIds is list
+          && request.resource.data.memberIds.size() < 80
+        )
         || (
           isApproved()
           && resource.data.leaderId == request.auth.uid
@@ -295,8 +391,8 @@ service cloud.firestore {
           && request.resource.data.name.size() > 0
           && request.resource.data.name.size() < 80
         )
-        // Togliere una persona dal gruppo quando il suo account viene
-        // eliminato: si puo' solo rimuovere, mai aggiungere o rinominare.
+        // Togliere una persona dal gruppo: gestione rappresentanti, o
+        // pulizia quando l'amministratore elimina il suo account.
         || (
           isRep()
           && changedOnly(['memberIds', 'leaderId'])
@@ -306,20 +402,40 @@ service cloud.firestore {
           && request.resource.data.memberIds.size() <= resource.data.memberIds.size()
           && (request.resource.data.leaderId == resource.data.leaderId
               || request.resource.data.leaderId == '')
-        )
-        || (
-          signedIn()
-          && changedOnly(['memberIds', 'leaderId'])
-          && request.resource.data.memberIds is list
-          && resource.data.memberIds.hasAll(request.resource.data.memberIds)
-          && request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1
-          && !(request.auth.uid in request.resource.data.memberIds)
-          && (request.resource.data.leaderId == resource.data.leaderId
-              || request.resource.data.leaderId == '')
         );
-      allow delete: if isAdmin();
+      allow delete: if isRep();
     }
 
+    // Comunicazioni in Home: solo studenti leggono, solo
+    // rappresentanti scrivono/modificano/eliminano.
+    match /announcements/{announcementId} {
+      allow get, list: if isApprovedStudent();
+      allow create: if isRep()
+        && request.resource.data.keys().hasOnly([
+          'text', 'authorId', 'authorName', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() > 0
+        && request.resource.data.authorName.size() < 120
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt is int
+        && request.resource.data.updatedAt == request.resource.data.createdAt;
+      allow update: if isRep()
+        && changedOnly(['text', 'updatedAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.updatedAt is int
+        && request.resource.data.updatedAt >= resource.data.updatedAt;
+      // Eliminazione da rappresentanti; pulizia account autore solo
+      // da amministratore (o pulizia interna registrazione in attesa).
+      allow delete: if isRep()
+        || canDeleteAccount(resource.data.authorId)
+        || (resource.data.authorId == request.auth.uid && ownPendingCleanup());
+    }
 
     match /requests/{requestId} {
       // Solo l'autore e i rappresentanti leggono una richiesta.
@@ -364,11 +480,12 @@ service cloud.firestore {
         && request.resource.data.updatedAt is int
         && request.resource.data.updatedAt >= resource.data.updatedAt;
 
-      // I rappresentanti eliminano spam/richieste sbagliate. L'autore e
-      // chi elimina un account possono cancellarle nella pulizia account.
+      // I rappresentanti eliminano spam/richieste sbagliate. Pulizia
+      // account autore solo da amministratore, oppure pulizia interna
+      // della propria registrazione ancora in attesa.
       allow delete: if isRep()
-        || (signedIn() && resource.data.authorId == request.auth.uid)
-        || canDeleteAccount(resource.data.authorId);
+        || canDeleteAccount(resource.data.authorId)
+        || (resource.data.authorId == request.auth.uid && ownPendingCleanup());
     }
 
     match /notifications/{notificationId} {
@@ -380,7 +497,7 @@ service cloud.firestore {
           'audience', 'text', 'createdBy', 'toUserId', 'readBy', 'createdAt'
         ])
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.audience in ['all', 'reps', 'admin', 'user']
+        && request.resource.data.audience in ['all', 'students', 'reps', 'admin', 'user']
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() < 400
@@ -392,12 +509,13 @@ service cloud.firestore {
         && changedOnly(['readBy'])
         && request.resource.data.readBy.hasAll(resource.data.readBy)
         && request.resource.data.readBy.size() <= resource.data.readBy.size() + 1;
-      // Pulizia quando un account viene eliminato (o il proprio, se rifiutato).
-      allow delete: if isAdmin()
-        || canDeleteAccount(resource.data.createdBy)
+      // Pulizia quando l'amministratore elimina un account, oppure
+      // pulizia interna della propria registrazione ancora in attesa.
+      allow delete: if canDeleteAccount(resource.data.createdBy)
         || (resource.data.toUserId != null && canDeleteAccount(resource.data.toUserId))
-        || (signedIn() && (resource.data.createdBy == request.auth.uid
-            || resource.data.toUserId == request.auth.uid));
+        || ((resource.data.createdBy == request.auth.uid
+            || resource.data.toUserId == request.auth.uid)
+            && ownPendingCleanup());
     }
 
     // Tutto il resto e' vietato.

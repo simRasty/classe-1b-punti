@@ -45,13 +45,20 @@ const DEFAULT_RULES = [
   { id: "regola-rutto", title: "Rutto in classe", points: -1 },
   { id: "regola-disturbare", title: "Disturbare la lezione", points: -2 }
 ];
+const ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE =
+  "Solo l'amministratore può eliminare un account. Se hai problemi chiedi a Simone.";
 function canDeleteAccount(actor, target) {
-  if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
-  if (isAdminUser(actor)) return true;
-  // Stessi poteri dell'amministratore, tranne nominare rappresentanti:
-  // un rappresentante elimina studenti e professoressa, mai un altro
-  // rappresentante e mai l'amministratore.
-  return isRepUser(actor) && !target.isClassRep;
+  // Solo Simone/amministratore elimina account altrui. Rappresentanti,
+  // studenti e professoressa non eliminano account; nessuno elimina
+  // se stesso e l'amministratore non viene mai eliminato da qui.
+  return !!(actor && target && actor.id !== target.id && !target.isAdmin &&
+    isAdminUser(actor));
+}
+function canCleanupOwnPendingRegistration(user) {
+  // Pulizia interna senza interfaccia: solo una registrazione ancora
+  // in attesa e non amministratore. Un account approvato non si puo'
+  // mai cancellare da solo.
+  return !!(user && !user.isAdmin && user.status === "pending");
 }
 function canSilenceUser(actor, target) {
   if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
@@ -106,6 +113,61 @@ function isPasswordField(el) {
     (el.dataset && el.dataset.passwordField === "1") ||
     el.autocomplete === "current-password" ||
     el.autocomplete === "new-password";
+}
+let zoomLockInstalled = false;
+function isInteractiveZoomTarget(target) {
+  return !!(target && target.closest &&
+    target.closest("button,a,input,select,textarea,label,summary,[data-action],[contenteditable='true']"));
+}
+function installZoomLock(doc) {
+  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+  if (!targetDoc || !targetDoc.addEventListener || zoomLockInstalled) return false;
+  zoomLockInstalled = true;
+  const prevent = (event) => { if (event && event.preventDefault) event.preventDefault(); };
+  // Safari/iOS: niente pinch per ingrandire o rimpicciolire.
+  ["gesturestart", "gesturechange", "gestureend"].forEach((type) => {
+    targetDoc.addEventListener(type, prevent, { passive: false });
+  });
+  // Altri browser: blocca solo gesti con piu' dita; scroll, tocchi,
+  // form e scelta foto con un dito restano normali.
+  ["touchstart", "touchmove"].forEach((type) => {
+    targetDoc.addEventListener(type, (event) => {
+      if (event.touches && event.touches.length > 1) prevent(event);
+    }, { passive: false });
+  });
+  // Doppio tocco zoom sulle parti non interattive. Pulsanti, campi e
+  // controlli restano toccabili anche rapidamente.
+  let lastTouchEndAt = 0;
+  let lastTouchX = 0;
+  let lastTouchY = 0;
+  targetDoc.addEventListener("touchend", (event) => {
+    const touch = event.changedTouches && event.changedTouches[0];
+    const now = Date.now();
+    const x = touch ? touch.clientX : 0;
+    const y = touch ? touch.clientY : 0;
+    const closeToLast = Math.abs(x - lastTouchX) < 40 && Math.abs(y - lastTouchY) < 40;
+    if (now - lastTouchEndAt <= 300 && closeToLast && !isInteractiveZoomTarget(event.target)) {
+      prevent(event);
+      lastTouchEndAt = 0;
+      return;
+    }
+    lastTouchEndAt = now;
+    lastTouchX = x;
+    lastTouchY = y;
+  }, { passive: false });
+  targetDoc.addEventListener("dblclick", (event) => {
+    if (!isInteractiveZoomTarget(event.target)) prevent(event);
+  }, { passive: false });
+  // Trackpad/desktop: pinch arriva spesso come rotella con Ctrl.
+  targetDoc.addEventListener("wheel", (event) => {
+    if (event.ctrlKey || event.metaKey) prevent(event);
+  }, { passive: false });
+  targetDoc.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && ["+", "-", "=", "0"].includes(event.key)) {
+      prevent(event);
+    }
+  });
+  return true;
 }
 function friendlyError(error, fallback) {
   const code = error && error.code ? String(error.code) : "";
@@ -487,7 +549,9 @@ class LocalStore {
   requireMe() { const m = this.me(); if (!m) throw new Error("Devi prima accedere."); return m; }
   async deleteOwnRegistration() {
     const me = this.requireMe();
-    if (me.isAdmin) throw new Error("L'amministratore non può eliminare il proprio account da qui.");
+    if (!canCleanupOwnPendingRegistration(me)) {
+      throw new Error(ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE);
+    }
     this.cleanupUserData(me.id);
     this.sessionUserId = null;
     this.storage.removeItem(SESSION_KEY);
@@ -508,7 +572,7 @@ class LocalStore {
     const me = this.requireMe();
     const target = this.data.users.find((u) => u.id === userId);
     if (!target) throw new Error("Account non trovato.");
-    if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
+    if (!canDeleteAccount(me, target)) throw new Error(ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE);
     this.cleanupUserData(userId);
     this.save(); this.emit();
   }
@@ -1151,8 +1215,18 @@ class FirebaseStore {
         const indexDoc = await this.db.collection("usernames").doc(slug).get().catch(() => null);
         const indexIsMine = !!(indexDoc && indexDoc.exists && indexDoc.data().uid === cred.user.uid);
         const indexIsOthers = !!(indexDoc && indexDoc.exists && indexDoc.data().uid !== cred.user.uid);
-        if (indexIsMine) await this.db.collection("usernames").doc(slug).delete().catch(() => {});
-        await this.db.collection("users").doc(cred.user.uid).delete().catch(() => {});
+        if (indexIsMine) {
+          // Profilo ancora in attesa e nome spariscono nello stesso lotto:
+          // e' solo pulizia di una registrazione incompleta, senza UI.
+          const cleanupBatch = this.db.batch();
+          cleanupBatch.delete(this.db.collection("usernames").doc(slug));
+          cleanupBatch.delete(this.db.collection("users").doc(cred.user.uid));
+          await cleanupBatch.commit().catch(async () => {
+            await this.db.collection("users").doc(cred.user.uid).delete().catch(() => {});
+          });
+        } else {
+          await this.db.collection("users").doc(cred.user.uid).delete().catch(() => {});
+        }
         await cred.user.delete().catch(() => {});
         if (indexIsOthers && slug !== ADMIN_SLUG) {
           throw new Error("Esiste già un account con questo nome e cognome. Prova ad accedere.");
@@ -1189,7 +1263,7 @@ class FirebaseStore {
             return cred.user;
           } catch (e) { /* sotto: account non recuperabile da qui */ }
         }
-        // Account eliminato dai rappresentanti: l'accesso residuo non deve rientrare.
+        // Account eliminato dall'amministratore: l'accesso residuo non deve rientrare.
         await this.auth.signOut().catch(() => {});
         throw new Error("Questo account non esiste più. Se sei tu il vero studente, registrati di nuovo con il tuo nome.");
       }
@@ -1222,7 +1296,9 @@ class FirebaseStore {
   }
   async deleteOwnRegistration() {
     const me = this.requireMe();
-    if (me.isAdmin) throw new Error("L'amministratore non può eliminare il proprio account da qui.");
+    if (!canCleanupOwnPendingRegistration(me)) {
+      throw new Error(ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE);
+    }
     await this.deleteAccountData(me);
     this.subscribedAll = false;
     try { await this.auth.currentUser.delete(); }
@@ -1256,8 +1332,9 @@ class FirebaseStore {
       })));
     if (ops.length <= 498) {
       // Un solo lotto con profilo e nome: le regole vedono che l'account
-      // sparisce insieme alle sue azioni, anche quando uno studente
-      // elimina il proprio account.
+      // sparisce insieme ai dati collegati. Per gli account approvati
+      // puo' farlo solo l'amministratore; la pulizia propria e' ammessa
+      // solo per una registrazione ancora in attesa.
       const batch = this.db.batch();
       ops.forEach((op) => op(batch));
       if (target.slug) batch.delete(this.db.collection("usernames").doc(target.slug));
@@ -1281,9 +1358,9 @@ class FirebaseStore {
     const me = this.requireMe();
     const target = this.collections.users.find((u) => u.id === userId);
     if (!target) throw new Error("Account non trovato.");
-    if (!canDeleteAccount(me, target)) throw new Error("Non hai il permesso di eliminare questo account.");
+    if (!canDeleteAccount(me, target)) throw new Error(ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE);
     try { await this.deleteAccountData(target); }
-    catch (e) { throw operationError(e, "Account non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
+    catch (e) { throw operationError(e, ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE); }
   }
   async ensureDefaultRules() {
     const me = this.requireMe();
@@ -2160,7 +2237,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=18" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=19" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2219,9 +2296,8 @@ function waitingView() {
       '<div class="waiting-icon">' + ICONS.attesa + "</div>" +
       "<h1>Registrazione non approvata</h1>" +
       '<p class="muted">Ciao ' + esc(fullName(me)) + ", la tua registrazione non è stata approvata. " +
-      "Parlane con un rappresentante di classe.</p>" +
-      '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button>' +
-      '<button type="button" class="danger" data-action="delete-registration">Elimina e riprova</button></div></section>';
+      ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE + "</p>" +
+      '<div class="actions-row" style="justify-content:center"><button type="button" class="secondary" data-action="logout">Esci</button></div></section>';
   }
   return '<section class="card center-card center">' +
     '<div class="waiting-icon">' + ICONS.attesa + "</div>" +
@@ -2251,7 +2327,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=18" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=19" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2952,7 +3028,7 @@ function gestioneView() {
   const accounts = S.users.slice().sort((a, b) =>
     fullName(a).localeCompare(fullName(b), "it"));
   let html = screenHead("gestione", "Gestione classe",
-    "Qui gestisci gli account degli altri: approvazioni, azioni e account finti.");
+    "Qui gestisci gli account degli altri: approvazioni e azioni. Solo l'amministratore elimina account.");
   html += '<section class="card"><h2>Registrazioni da approvare (' + pendingUsers.length + ")</h2>";
   if (!pendingUsers.length) {
     html += '<div class="empty">Nessuna registrazione in attesa.</div>';
@@ -2978,7 +3054,9 @@ function gestioneView() {
   html += "</section>";
   html += pendingActionsCard();
   html += '<section class="card"><h2>Account della classe</h2>' +
-    '<p class="muted small">Elimina un account solo se è finto o sbagliato: spariscono profilo, punti, azioni e notifiche di quella persona.</p>';
+    '<p class="muted small">' + (isAdminUser(S.me)
+      ? "Elimina un account solo se è finto o sbagliato: spariscono profilo, punti, azioni e notifiche di quella persona."
+      : ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE) + '</p>';
   html += '<div class="list">' + accounts.map((u) => {
     const status = u.status === "approved" ? roleLabel(u)
       : u.status === "pending" ? "In attesa di approvazione" : "Registrazione rifiutata";
@@ -2994,7 +3072,7 @@ function profiloView() {
   const photo = profilePhotoDraft !== null ? profilePhotoDraft : me.photo;
   const points = computePoints(S.users, S.actions);
   const g = groupOfUser(S.groups, me.id);
-  return screenHead("profilo", "Il tuo account", "Foto, password, uscita ed eliminazione del tuo account.") +
+  return screenHead("profilo", "Il tuo account", "Foto, password e uscita.") +
     '<section class="card"><div class="photo-row" style="margin-top:0">' +
     avatarHtml(Object.assign({}, me, { photo }), "large", true) +
     '<div style="min-width:0"><div class="row-title"><span class="name-text" style="font-size:18px">' +
@@ -3031,11 +3109,10 @@ function profiloView() {
     '<section class="card"><h2>Uscita</h2>' +
     '<p class="muted">Se esci, per rientrare servono nome, cognome e password.</p>' +
     '<div class="actions-row"><button type="button" class="danger" data-action="logout">Esci dal tuo account</button></div></section>' +
-    (me.isAdmin ? "" :
-      '<section class="card"><h2>Elimina il tuo account</h2>' +
-      '<p class="muted">Spariscono il tuo profilo, i tuoi punti, le tue azioni e le tue notifiche. ' +
-      'Questa cosa non si può annullare.</p>' +
-      '<div class="actions-row"><button type="button" class="danger" data-action="delete-own-account">Elimina il mio account</button></div></section>') +
+    '<section class="card"><h2>Eliminazione account</h2>' +
+    '<p class="muted">' + (me.isAdmin
+      ? "Puoi eliminare gli account degli altri da Gestione classe. Il tuo account amministratore non si elimina da qui."
+      : ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE) + '</p></section>' +
     '<p class="credit">Ideata e creata da Simone Rusticali</p>';
 }
 /* ---------------- Tutorial primo ingresso ---------------- */
@@ -3731,24 +3808,6 @@ function bindEvents() {
         peopleFilter = ""; actionTargetId = "";
         await run(() => store.logout());
       }
-      else if (action === "delete-registration") {
-        const ok = await confirmDialog({
-          title: "Eliminare la registrazione?",
-          message: "Vuoi eliminare questa registrazione e riprovare da capo?",
-          confirmLabel: "Sì, elimina", danger: true
-        });
-        if (ok) await run(() => store.deleteOwnRegistration());
-      }
-      else if (action === "delete-own-account") {
-        const ok = await confirmDialog({
-          title: "Eliminare il tuo account?",
-          message: "Sei sicuro davvero di voler eliminare il tuo account? Spariscono profilo, punti, azioni e notifiche. Non si può annullare.",
-          confirmLabel: "Sì, elimina il mio account", danger: true
-        });
-        if (!ok) return;
-        profilePhotoDraft = null; authTab = "login"; currentView = "home";
-        await run(() => store.deleteOwnRegistration(), "Il tuo account è stato eliminato.");
-      }
       else if (action === "approve-user") {
         await run(() => store.setUserStatus(id, "approved"), "Account approvato.");
       }
@@ -3891,7 +3950,7 @@ function bindEvents() {
           title: target.isClassRep ? "Togliere il rappresentante?" : "Nominare rappresentante?",
           message: target.isClassRep
             ? "Sei sicuro di togliere " + fullName(target) + " da rappresentante di classe?"
-            : "Sei sicuro di mettere " + fullName(target) + " come rappresentante di classe? Avrà gli stessi poteri tuoi, tranne nominare altri rappresentanti.",
+            : "Sei sicuro di mettere " + fullName(target) + " come rappresentante di classe? Avrà gli stessi poteri tuoi, tranne nominare altri rappresentanti ed eliminare account: quelle due cose le fai solo tu.",
           confirmLabel: target.isClassRep ? "Sì, togli" : "Sì, nomina",
           danger: !!target.isClassRep
         });
@@ -4137,6 +4196,7 @@ function registerServiceWorker() {
   } catch (e) {}
 }
 function initApp() {
+  installZoomLock();
   registerServiceWorker();
   try { Sound.enabled = localStorage.getItem(SOUND_KEY) !== "0"; } catch (e) {}
   const config = (typeof window !== "undefined" && window.APP_CONFIG && window.APP_CONFIG.firebaseConfig) || {};
@@ -4184,7 +4244,9 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     slugifyName, fullName, validateRulePoints, computePoints, groupPoints,
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
-    isRepUser, canDeleteAccount, canSilenceUser, canRenameUser,
+    isRepUser, canDeleteAccount, canCleanupOwnPendingRegistration,
+    ACCOUNT_DELETE_ONLY_ADMIN_MESSAGE, installZoomLock, isInteractiveZoomTarget,
+    canSilenceUser, canRenameUser,
     canManageClassContent, canDeleteAction, actionDeletedNotification,
     ANNOUNCEMENT_TEXT_MAX, cleanAnnouncementText, canSeeAnnouncements,
     canWriteAnnouncements, sortAnnouncements, announcementNotificationText,

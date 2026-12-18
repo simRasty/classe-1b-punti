@@ -25,7 +25,8 @@ body[data-view="notifiche"]{--accent:#e11d48;--accent-dark:#be123c;--accent-soft
 body[data-view="richieste"]{--accent:#0891b2;--accent-dark:#0e7490;--accent-soft:#cffafe}
 body[data-view="profilo"]{--accent:#0284c7;--accent-dark:#0369a1;--accent-soft:#e0f2fe}
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;touch-action:pan-x pan-y}
+body,.app,.card,button,.btn,input,select,textarea,a,summary,label{touch-action:pan-x pan-y}
 body{
   margin:0;
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
@@ -37,7 +38,7 @@ body{
 }
 .bg{
   position:fixed;inset:-30px;z-index:-2;
-  background:url("sfondo-1b.jpg?v=18") center 22%/cover no-repeat;
+  background:url("sfondo-1b.jpg?v=19") center 22%/cover no-repeat;
   filter:saturate(.92);
   opacity:.42;
 }
@@ -96,7 +97,7 @@ button,.btn{
   min-height:44px;padding:10px 15px;border-radius:13px;
   background:var(--accent);color:#fff;
   transition:transform .13s ease,background .13s ease,box-shadow .13s ease,opacity .13s ease;
-  -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent;touch-action:pan-x pan-y;
   white-space:nowrap;
 }
 button:hover,.btn:hover{background:var(--accent-dark)}

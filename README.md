@@ -14,15 +14,17 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   e scelta Studente oppure Professore/Professoressa.
   L'accesso viene ricordato sul dispositivo. Ogni campo password ha il
   bottoncino occhio **Mostra/Nascondi** per controllare cosa si scrive.
+  L'app non si ingrandisce e non si rimpicciolisce: niente zoom con
+  due dita, doppio tocco o rotella con Ctrl; scroll e tocchi restano
+  normali.
 - Simone Rusticali, registrandosi per primo, diventa amministratore.
-  Solo lui può nominare o togliere i rappresentanti di classe.
-  I rappresentanti hanno gli stessi poteri dell'amministratore:
-  approvano studenti e professoressa, creano/modificano/eliminano
-  gruppi e regole, assegnano le persone ai gruppi, nominano il
-  rappresentante di ogni gruppo, correggono i nomi scritti male,
-  silenziano, eliminano account di studenti e professoressa (mai un
-  altro rappresentante, mai l'amministratore) e scrivono le
-  comunicazioni. Nessuno può vedere le password degli altri.
+  Solo lui può nominare o togliere i rappresentanti di classe ed
+  eliminare account. I rappresentanti hanno gli altri poteri
+  dell'amministratore: approvano studenti e professoressa,
+  creano/modificano/eliminano gruppi e regole, assegnano le persone
+  ai gruppi, nominano il rappresentante di ogni gruppo, correggono i
+  nomi scritti male, silenziano e scrivono le comunicazioni.
+  Nessuno può vedere le password degli altri.
 - Le nuove registrazioni restano in attesa e vengono approvate dai
   rappresentanti di classe, professoressa compresa.
 - In **Home** c'è la sezione **Comunicazioni**: messaggi dei
@@ -60,10 +62,12 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   studente può togliere solo le proprie segnalazioni ancora in attesa,
   da **Cronologia > Le tue segnalazioni in attesa**.
 - I rappresentanti possono silenziare chi spamma o segnala cose non vere:
-  un utente silenziato non può aggiungere azioni. Possono anche eliminare
-  account finti o sbagliati di studenti e professoressa da Gestione
-  (non altri rappresentanti, mai l'amministratore); Simone può eliminare
-  chiunque tranne se stesso. L'eliminazione rimuove profilo, punti, azioni,
+  un utente silenziato non può aggiungere azioni. Solo
+  Simone/amministratore elimina account finti o sbagliati da Gestione
+  (studenti, rappresentanti e professoressa, mai se stesso e mai
+  l'amministratore); rappresentanti, studenti e professoressa non
+  eliminano account e nessuno elimina il proprio account approvato.
+  L'eliminazione rimuove profilo, punti, azioni,
   notifiche, richieste, comunicazioni e appartenenza ai gruppi, e il nome
   torna libero: se era impersonato, il vero studente può registrarsi di nuovo.
 - In **Altro > Domande e richieste** ogni utente approvato può inviare
@@ -180,7 +184,8 @@ vanno prima salvate come JPG o PNG).
 
 Queste regole fanno rispettare i ruoli anche fuori dall'app:
 i rappresentanti hanno gli stessi poteri dell'amministratore tranne
-nominare altri rappresentanti (solo Simone); approvano studenti e
+nominare altri rappresentanti ed eliminare account (solo Simone);
+approvano studenti e
 professoressa, gestiscono gruppi, regole e comunicazioni (lette solo
 dagli studenti), tolgono azioni sbagliate e rispondono a Domande e
 richieste. Uno studente toglie solo le proprie segnalazioni in attesa,
@@ -234,7 +239,7 @@ vengono rifiutate dal database.
 - **Password dimenticata:** l'app usa un'email interna univoca
   (l'utente vede solo nome e cognome), quindi non esiste una vera
   casella email a cui mandare il recupero password. Se qualcuno
-  dimentica la password, un rappresentante o Simone elimina il suo
+  dimentica la password, Simone/amministratore elimina il suo
   account da **Altro** > **Gestione**, poi la persona si registra
   di nuovo e va riapprovata. I punti legati al vecchio account
   andrebbero persi: meglio scegliere una password ricordabile.
@@ -294,3 +299,12 @@ registrazione e cambio password; da **Il tuo account** la password si
 cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
 password vecchia. Se Firebase richiede un accesso recente, l'app lo
 spiega e chiede di rientrare prima di riprovare.
+
+Aggiornamento v19: zoom bloccato (niente ingrandire/rimpicciolire con
+pinch, doppio tocco, gesture Safari o rotella con Ctrl; scroll, tocchi,
+form e foto restano normali) ed eliminazione account solo per
+Simone/amministratore. Rappresentanti, studenti e professoressa non
+eliminano account e dal profilo non si elimina il proprio account.
+Resta solo la pulizia interna senza interfaccia di una registrazione
+ancora in attesa/incompleta. Da pubblicare: `index.html`, `style.css`,
+`app.js`, `README.md` sul sito e `firestore.rules` in Firebase Console.
