@@ -279,3 +279,7 @@ studenti, form che non si chiudono da soli mentre si scrive, modifica
 delle regole esistenti e rimozione delle azioni messe per sbaglio.
 Da pubblicare: `index.html`, `style.css`, `app.js`, `README.md` sul sito
 e `firestore.rules` in Firebase Console.
+
+Aggiornamento v17: nella lista Regole i rappresentanti vedono un piccolo
+pulsante "Modifica" immediatamente a sinistra del punteggio; apre il form
+con Salva e Annulla. Studenti e professoressa non vedono il pulsante.

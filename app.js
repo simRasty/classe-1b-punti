@@ -2103,7 +2103,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=16" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=17" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2194,7 +2194,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=16" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=17" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2529,24 +2529,35 @@ function regolamentoView() {
     return options;
   };
   const ruleRow = (r) => {
-    let row = '<div class="row-item"><div class="row-main">' +
+    const canEdit = isRepUser(S.me);
+    const editKey = "edit-rule-" + r.id;
+    const editOpen = canEdit && detailsOpenState.get(editKey) === true;
+    const editPanelId = "edit-rule-panel-" + r.id;
+    let row = '<div class="row-item rule-row"><div class="row-main">' +
       '<div class="row-title"><span class="name-text">' + esc(r.title) + "</span></div>" +
       (r.createdByName ? '<div class="row-sub">Aggiunta da ' + esc(r.createdByName) + "</div>" : "") + "</div>" +
+      (canEdit
+        ? '<button type="button" class="secondary small-btn rule-edit-btn" ' +
+          'data-action="toggle-rule-edit" data-id="' + r.id + '" ' +
+          'aria-expanded="' + (editOpen ? "true" : "false") + '" ' +
+          'aria-controls="' + editPanelId + '">Modifica</button>'
+        : "") +
       pointsPill(r.points) +
-      (isRepUser(S.me) ? '<button type="button" class="danger small-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
+      (canEdit ? '<button type="button" class="danger small-btn rule-delete-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
       "</div>";
-    if (isRepUser(S.me)) {
-      row += '<details class="disclosure rule-edit" data-details-key="edit-rule-' + r.id + '">' +
-        "<summary>Modifica regola</summary>" +
-        '<div class="disclosure-body"><form data-form="update-rule" data-id="' + r.id + '">' +
-        '<label style="margin-top:0">Titolo breve della regola</label>' +
-        '<input name="title" maxlength="90" value="' + esc(r.title) + '" required>' +
-        "<label>Quanto vale?</label>" +
-        '<select name="points">' + pointsOptions(r.points) + "</select>" +
+    if (canEdit) {
+      row += '<div class="rule-edit-panel" id="' + editPanelId + '"' + (editOpen ? "" : " hidden") + ">" +
+        '<form data-form="update-rule" data-id="' + r.id + '">' +
+        "<h3>Modifica</h3>" +
+        '<label for="edit-rule-title-' + r.id + '">Titolo breve della regola</label>' +
+        '<input id="edit-rule-title-' + r.id + '" name="title" maxlength="90" value="' + esc(r.title) + '" required>' +
+        '<label for="edit-rule-points-' + r.id + '">Quanto vale?</label>' +
+        '<select id="edit-rule-points-' + r.id + '" name="points">' + pointsOptions(r.points) + "</select>" +
         '<p class="help">La modifica vale per le azioni future. Le azioni già approvate ' +
         "conservano i punti che avevano quando sono state approvate.</p>" +
-        '<div class="actions-row"><button type="submit" class="small-btn">Salva regola</button></div>' +
-        "</form></div></details>";
+        '<div class="actions-row"><button type="submit" class="small-btn">Salva</button>' +
+        '<button type="button" class="secondary small-btn" data-action="cancel-rule-edit" data-id="' + r.id + '">Annulla</button></div>' +
+        "</form></div>";
     }
     return row;
   };
@@ -3609,7 +3620,8 @@ function bindEvents() {
     if (!btn) return;
     const action = btn.dataset.action;
     const id = btn.dataset.id;
-    const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound"];
+    const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
+      "toggle-rule-edit", "cancel-rule-edit"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -3763,6 +3775,24 @@ function bindEvents() {
           targetAction.status === "approved"
             ? "Azione tolta: punti rimossi dalla classifica."
             : "Segnalazione tolta.");
+      }
+      else if (action === "toggle-rule-edit") {
+        const editKey = "edit-rule-" + id;
+        const nextOpen = detailsOpenState.get(editKey) !== true;
+        detailsOpenState.set(editKey, nextOpen);
+        render();
+        if (!nextOpen) {
+          const editButton = Array.from(document.querySelectorAll('[data-action="toggle-rule-edit"]'))
+            .find((el) => el.dataset.id === id);
+          if (editButton) editButton.focus({ preventScroll: true });
+        }
+      }
+      else if (action === "cancel-rule-edit") {
+        clearFormDraft("update-rule", id, "edit-rule-" + id);
+        render();
+        const editButton = Array.from(document.querySelectorAll('[data-action="toggle-rule-edit"]'))
+          .find((el) => el.dataset.id === id);
+        if (editButton) editButton.focus({ preventScroll: true });
       }
       else if (action === "delete-rule") {
         const ok = await confirmDialog({
