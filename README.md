@@ -12,7 +12,8 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
 
 - Registrazione con nome, cognome, password, foto profilo facoltativa
   e scelta Studente oppure Professore/Professoressa.
-  L'accesso viene ricordato sul dispositivo.
+  L'accesso viene ricordato sul dispositivo. Ogni campo password ha il
+  bottoncino occhio **Mostra/Nascondi** per controllare cosa si scrive.
 - Simone Rusticali, registrandosi per primo, diventa amministratore.
   Solo lui può nominare o togliere i rappresentanti di classe.
   I rappresentanti hanno gli stessi poteri dell'amministratore:
@@ -238,7 +239,11 @@ vengono rifiutate dal database.
   di nuovo e va riapprovata. I punti legati al vecchio account
   andrebbero persi: meglio scegliere una password ricordabile.
   Da dentro l'app, invece, ognuno può cambiare la propria password
-  dal profilo (foto in alto a destra) conoscendo quella attuale.
+  dal profilo (foto in alto a destra) scrivendo solo la nuova due
+  volte, senza la password vecchia. Limite Firebase: se l'accesso è
+  vecchio, Firebase può chiedere un accesso recente; in quel caso
+  l'app dice di uscire, rientrare con la password attuale e subito
+  dopo cambiare password dal profilo, sempre senza scriverla nel form.
 - **Account eliminati:** dal browser non si può cancellare l'account
   di accesso Firebase Auth di un'altra persona. Resta senza profilo e
   l'app gli impedisce di rientrare; siccome le nuove registrazioni
@@ -283,3 +288,9 @@ e `firestore.rules` in Firebase Console.
 Aggiornamento v17: nella lista Regole i rappresentanti vedono un piccolo
 pulsante "Modifica" immediatamente a sinistra del punteggio; apre il form
 con Salva e Annulla. Studenti e professoressa non vedono il pulsante.
+
+Aggiornamento v18: bottoncino occhio Mostra/Nascondi su accesso,
+registrazione e cambio password; da **Il tuo account** la password si
+cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
+password vecchia. Se Firebase richiede un accesso recente, l'app lo
+spiega e chiede di rientrare prima di riprovare.

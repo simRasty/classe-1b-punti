@@ -88,6 +88,25 @@ function announcementNotificationText(authorName, text) {
   const preview = String(text || "").trim().slice(0, 180);
   return "Nuova comunicazione di " + authorName + ": " + preview;
 }
+const PASSWORD_MIN_LENGTH = 6;
+const PASSWORD_CHANGED_MESSAGE = "Password cambiata: dalla prossima volta entra con quella nuova";
+const RECENT_LOGIN_PASSWORD_MESSAGE = "Per sicurezza esci, rientra con la password attuale e subito dopo cambia password da qui: non ti chiederà quella vecchia.";
+function validateNewPassword(newPassword, repeatedPassword) {
+  if (!newPassword || newPassword.length < PASSWORD_MIN_LENGTH) {
+    throw new Error("La nuova password deve avere almeno 6 caratteri.");
+  }
+  if (repeatedPassword !== undefined && newPassword !== repeatedPassword) {
+    throw new Error("Le due nuove password non sono uguali.");
+  }
+  return true;
+}
+function isPasswordField(el) {
+  if (!el) return false;
+  return el.type === "password" ||
+    (el.dataset && el.dataset.passwordField === "1") ||
+    el.autocomplete === "current-password" ||
+    el.autocomplete === "new-password";
+}
 function friendlyError(error, fallback) {
   const code = error && error.code ? String(error.code) : "";
   const message = error && error.message ? String(error.message) : "";
@@ -100,7 +119,7 @@ function friendlyError(error, fallback) {
   if (/too-many-requests/i.test(code)) return "Troppi tentativi. Aspetta un po' e riprova.";
   if (/weak-password/i.test(code)) return "La password deve avere almeno 6 caratteri.";
   if (/email-already-in-use/i.test(code)) return "Esiste già un account con questo nome e cognome. Prova ad accedere.";
-  if (/requires-recent-login/i.test(code)) return "Per sicurezza esci, rientra e riprova subito.";
+  if (/requires-recent-login/i.test(code + " " + message)) return RECENT_LOGIN_PASSWORD_MESSAGE;
   if (/^(auth|firestore|storage)\//.test(code)) return fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
   return message || fallback || "Qualcosa non ha funzionato. Riprova tra un attimo.";
 }
@@ -524,11 +543,9 @@ class LocalStore {
     const me = this.me();
     return !!me && (me.photo || "") === (photo || "");
   }
-  async changePassword(currentPassword, newPassword) {
+  async changePassword(newPassword) {
     const me = this.requireMe();
-    if (!newPassword || newPassword.length < 6) throw new Error("La nuova password deve avere almeno 6 caratteri.");
-    const hash = await hashPassword(currentPassword, me.salt);
-    if (hash !== me.passwordHash) throw new Error("La password attuale non è corretta.");
+    validateNewPassword(newPassword);
     me.salt = makeSalt();
     me.passwordHash = await hashPassword(newPassword, me.salt);
     this.save(); this.emit();
@@ -1319,14 +1336,20 @@ class FirebaseStore {
     catch (e) { snap = await ref.get(); }
     return snap.exists && (snap.data().photo || "") === (photo || "");
   }
-  async changePassword(currentPassword, newPassword) {
-    const me = this.requireMe();
-    if (!newPassword || newPassword.length < 6) throw new Error("La nuova password deve avere almeno 6 caratteri.");
-    const credential = firebase.auth.EmailAuthProvider.credential(me.email, currentPassword);
+  async changePassword(newPassword) {
+    this.requireMe();
+    validateNewPassword(newPassword);
+    if (!this.auth.currentUser) throw new Error("Devi essere entrato nel tuo account per cambiare password.");
     try {
-      await this.auth.currentUser.reauthenticateWithCredential(credential);
-    } catch (e) { throw new Error("La password attuale non è corretta."); }
-    await this.auth.currentUser.updatePassword(newPassword);
+      await this.auth.currentUser.updatePassword(newPassword);
+    } catch (e) {
+      const code = e && e.code ? String(e.code) : "";
+      const message = e && e.message ? String(e.message) : "";
+      if (/requires-recent-login/i.test(code + " " + message)) {
+        throw new Error(RECENT_LOGIN_PASSWORD_MESSAGE);
+      }
+      throw e;
+    }
   }
   async setUserStatus(userId, status) {
     const me = this.requireMe();
@@ -1812,6 +1835,38 @@ let tutorialState = null;
 let tutorialKeyHandler = null;
 const tutorialSeenMemory = new Set();
 
+const EYE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.3 3.7M6.6 6.9A16.9 16.9 0 0 0 2.5 12S6 18.5 12 18.5c1.5 0 2.9-.4 4.1-1"/></svg>';
+function passwordFieldHtml({ id, name, autocomplete, minlength }) {
+  return '<div class="password-field">' +
+    '<input id="' + id + '" name="' + name + '" type="password" data-password-field="1" autocomplete="' +
+    autocomplete + '" required' + (minlength ? ' minlength="' + minlength + '"' : "") + '>' +
+    '<button type="button" class="password-toggle" data-action="toggle-password" data-target="' + id +
+    '" aria-label="Mostra password" aria-pressed="false" title="Mostra password">' +
+    EYE_ICON + '<span>Mostra</span></button></div>';
+}
+function togglePasswordVisibility(input, button) {
+  if (!input || !button) return false;
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  button.setAttribute("aria-label", show ? "Nascondi password" : "Mostra password");
+  button.setAttribute("aria-pressed", show ? "true" : "false");
+  button.title = show ? "Nascondi password" : "Mostra password";
+  button.innerHTML = (show ? EYE_OFF_ICON : EYE_ICON) +
+    "<span>" + (show ? "Nascondi" : "Mostra") + "</span>";
+  return show;
+}
+function hidePasswordFields(root) {
+  const scope = root || (typeof document !== "undefined" ? document : null);
+  if (!scope || !scope.querySelectorAll) return;
+  scope.querySelectorAll('[data-password-field="1"]').forEach((input) => {
+    if (input.type !== "password") {
+      const button = scope.querySelector('[data-action="toggle-password"][data-target="' + input.id + '"]');
+      if (button) togglePasswordVisibility(input, button);
+      else input.type = "password";
+    }
+  });
+}
 function avatarHtml(user, sizeClass, showOnline) {
   const online = user && user.lastSeen && (Date.now() - user.lastSeen < ONLINE_WINDOW_MS);
   const inner = user && user.photo
@@ -1893,10 +1948,12 @@ function captureFormState(doc) {
       const item = {
         key: fieldKeyOf(form, el),
         form: form.dataset.form, formId: form.dataset.id || "", name: el.name,
-        value: el.value, checked: !!el.checked, type: el.type || ""
+        value: el.value, checked: !!el.checked,
+        type: isPasswordField(el) ? "password" : (el.type || "")
       };
-      // Le password si conservano solo per questo render, mai nelle bozze.
-      if (el.type !== "password") formDrafts.set(item.key, item);
+      // Le password si conservano solo per questo render, mai nelle bozze:
+      // anche quando l'occhio le rende temporaneamente visibili.
+      if (!isPasswordField(el)) formDrafts.set(item.key, item);
       saved.push(item);
     });
   });
@@ -2103,7 +2160,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=17" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=18" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2124,7 +2181,7 @@ function loginForm() {
     '<div><label for="login-last">Cognome</label>' +
     '<input id="login-last" name="lastName" autocomplete="family-name" required></div></div>' +
     '<label for="login-password">Password</label>' +
-    '<input id="login-password" name="password" type="password" autocomplete="current-password" required>' +
+    passwordFieldHtml({ id: "login-password", name: "password", autocomplete: "current-password" }) +
     '<div class="actions-row"><button type="submit">Entra</button></div></form>';
 }
 function registerForm() {
@@ -2149,10 +2206,10 @@ function registerForm() {
       ? "Foto scelta: la vedrai nel tuo profilo appena l'account viene approvato."
       : "Puoi scegliere una foto dal computer o dal telefono: JPG, PNG o WebP vanno benissimo.")) + "</p>" +
     '<label for="reg-password">Password</label>' +
-    '<input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="6">' +
+    passwordFieldHtml({ id: "reg-password", name: "password", autocomplete: "new-password", minlength: 6 }) +
     '<p class="help">Almeno 6 caratteri. Scegline una che ricordi: non c\'è il recupero via email.</p>' +
     '<label for="reg-password2">Ripeti la password</label>' +
-    '<input id="reg-password2" name="password2" type="password" autocomplete="new-password" required minlength="6">' +
+    passwordFieldHtml({ id: "reg-password2", name: "password2", autocomplete: "new-password", minlength: 6 }) +
     '<div class="actions-row"><button type="submit">Crea il mio account</button></div></form>';
 }
 function waitingView() {
@@ -2194,7 +2251,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=17" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=18" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2958,13 +3015,12 @@ function profiloView() {
     "</div></section>" +
     '<section class="card"><h2>Cambia password</h2>' +
     '<form data-form="change-password">' +
-    '<label for="current-password" style="margin-top:0">Password attuale</label>' +
-    '<input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required>' +
-    '<label for="new-password">Nuova password</label>' +
-    '<input id="new-password" name="newPassword" type="password" autocomplete="new-password" required minlength="6">' +
-    '<p class="help">Almeno 6 caratteri.</p>' +
+    '<label for="new-password" style="margin-top:0">Nuova password</label>' +
+    passwordFieldHtml({ id: "new-password", name: "newPassword", autocomplete: "new-password", minlength: 6 }) +
+    '<p class="help">Almeno 6 caratteri. Non serve la password vecchia.</p>' +
     '<label for="new-password2">Ripeti la nuova password</label>' +
-    '<input id="new-password2" name="newPassword2" type="password" autocomplete="new-password" required minlength="6">' +
+    passwordFieldHtml({ id: "new-password2", name: "newPassword2", autocomplete: "new-password", minlength: 6 }) +
+    '<p class="help">Scrivi la nuova password due volte per conferma.</p>' +
     '<div class="actions-row"><button type="submit">Cambia password</button></div></form></section>' +
     '<section class="card"><h2>Suoni e notifiche</h2>' +
     '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
@@ -3621,7 +3677,7 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
-      "toggle-rule-edit", "cancel-rule-edit"];
+      "toggle-rule-edit", "cancel-rule-edit", "toggle-password"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -3629,7 +3685,19 @@ function bindEvents() {
       btn.disabled = true;
     }
     try {
-      if (action === "nav") {
+      if (action === "toggle-password") {
+        const input = document.getElementById(btn.dataset.target || "");
+        if (input) {
+          const start = typeof input.selectionStart === "number" ? input.selectionStart : null;
+          const end = typeof input.selectionEnd === "number" ? input.selectionEnd : null;
+          togglePasswordVisibility(input, btn);
+          input.focus({ preventScroll: true });
+          if (start !== null && input.setSelectionRange) {
+            try { input.setSelectionRange(start, end === null ? start : end); } catch (e) {}
+          }
+        }
+      }
+      else if (action === "nav") {
         currentView = btn.dataset.view;
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -3907,7 +3975,7 @@ function bindEvents() {
     const el = event.target;
     if (!el || !el.closest) return;
     const form = el.closest("[data-form]");
-    if (!form || !el.name || el.type === "file" || el.type === "password") return;
+    if (!form || !el.name || el.type === "file" || isPasswordField(el)) return;
     clearedFormKeys.delete(formKeyOf(form));
     formDrafts.set(fieldKeyOf(form, el), {
       key: fieldKeyOf(form, el), form: form.dataset.form,
@@ -3951,6 +4019,7 @@ function bindEvents() {
     submitButtons.forEach((b) => { b.disabled = true; });
     Sound.ensure();
     const data = new FormData(form);
+    hidePasswordFields(form);
     const kind = form.dataset.form;
     try {
       if (kind === "login") {
@@ -4034,10 +4103,13 @@ function bindEvents() {
         clearFormDraft("manage-group", form.dataset.id, "manage-group-" + form.dataset.id);
         render();
       } else if (kind === "change-password") {
-        if (data.get("newPassword") !== data.get("newPassword2")) throw new Error("Le due nuove password non sono uguali.");
-        await run(() => store.changePassword(data.get("currentPassword"), data.get("newPassword")),
-          "Password cambiata.");
+        validateNewPassword(data.get("newPassword"), data.get("newPassword2"));
+        await run(() => store.changePassword(data.get("newPassword")),
+          PASSWORD_CHANGED_MESSAGE);
+        clearFormDraft("change-password", "", "");
         form.reset();
+        hidePasswordFields(form);
+        render();
       }
     } catch (e) {
       if (kind === "login" || kind === "register") {
@@ -4117,7 +4189,9 @@ if (typeof module !== "undefined" && module.exports) {
     ANNOUNCEMENT_TEXT_MAX, cleanAnnouncementText, canSeeAnnouncements,
     canWriteAnnouncements, sortAnnouncements, announcementNotificationText,
     captureFormState, restoreFormState, clearFormDraft, formDrafts, detailsOpenState,
-    friendlyError, registrationError,
+    friendlyError, registrationError, validateNewPassword, isPasswordField,
+    passwordFieldHtml, togglePasswordVisibility, hidePasswordFields,
+    PASSWORD_MIN_LENGTH, PASSWORD_CHANGED_MESSAGE, RECENT_LOGIN_PASSWORD_MESSAGE,
     notificationRelevant, operationError, showToast, hideToast,
     localDayKey, sameLocalDay, fmtTime, canDecideAction, duplicateActionKey,
     groupPendingActions, approvedSameDayAction, hasPendingIdenticalReport,
