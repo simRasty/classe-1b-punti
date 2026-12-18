@@ -48,12 +48,45 @@ const DEFAULT_RULES = [
 function canDeleteAccount(actor, target) {
   if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
   if (isAdminUser(actor)) return true;
-  return isRepUser(actor) && target.role === "student" && !target.isClassRep;
+  // Stessi poteri dell'amministratore, tranne nominare rappresentanti:
+  // un rappresentante elimina studenti e professoressa, mai un altro
+  // rappresentante e mai l'amministratore.
+  return isRepUser(actor) && !target.isClassRep;
 }
 function canSilenceUser(actor, target) {
   if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
-  if (isAdminUser(actor)) return true;
+  if (isAdminUser(actor)) return target.role === "student";
   return isRepUser(actor) && target.role === "student" && !target.isClassRep;
+}
+function canRenameUser(actor, target) {
+  if (!actor || !target || actor.id === target.id || target.isAdmin) return false;
+  if (isAdminUser(actor)) return true;
+  return isRepUser(actor) && !target.isClassRep;
+}
+function canManageClassContent(actor) {
+  // Gruppi, regole e comunicazioni: rappresentanti e amministratore.
+  return isRepUser(actor);
+}
+const ANNOUNCEMENT_TEXT_MAX = 500;
+function cleanAnnouncementText(text) {
+  const clean = String(text || "").trim();
+  if (!clean) throw new Error("Scrivi la comunicazione.");
+  if (clean.length > ANNOUNCEMENT_TEXT_MAX) {
+    throw new Error("La comunicazione è troppo lunga: massimo " + ANNOUNCEMENT_TEXT_MAX + " caratteri.");
+  }
+  return clean;
+}
+function canSeeAnnouncements(user) {
+  return !!(user && user.status === "approved" && user.role === "student");
+}
+function canWriteAnnouncements(user) { return isRepUser(user); }
+function sortAnnouncements(announcements) {
+  return (announcements || []).slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+function announcementNotificationText(authorName, text) {
+  const preview = String(text || "").trim().slice(0, 180);
+  return "Nuova comunicazione di " + authorName + ": " + preview;
 }
 function friendlyError(error, fallback) {
   const code = error && error.code ? String(error.code) : "";
@@ -96,7 +129,7 @@ function validNameParts(firstName, lastName) {
 }
 function canApproveUser(actor, target) {
   if (!actor || !target || target.status !== "pending") return false;
-  if (target.role === "teacher") return isAdminUser(actor);
+  // Anche la professoressa: la approvano i rappresentanti di classe.
   return isRepUser(actor);
 }
 function localDayKey(ts) {
@@ -115,6 +148,18 @@ function fmtTime(ts) {
 function canDecideAction(actor, action) {
   return !!(isRepUser(actor) && action && action.status === "pending" &&
     action.reporterId !== actor.id);
+}
+function canDeleteAction(actor, action) {
+  if (!actor || !action || actor.status !== "approved") return false;
+  if (isRepUser(actor)) return true;
+  // Studente normale: solo le proprie segnalazioni ancora in attesa.
+  return actor.role === "student" && action.status === "pending" &&
+    action.reporterId === actor.id;
+}
+function actionDeletedNotification(action, byName) {
+  return "Un'azione è stata tolta da " + byName + ": " + action.targetName +
+    " — " + action.ruleTitle + " (" + fmtPoints(action.points) + " punti)" +
+    (action.status === "approved" ? ". I punti sono stati tolti dalla classifica." : ".");
 }
 function duplicateActionKey(action) {
   return [action.targetId, action.ruleId, localDayKey(action.createdAt)].join("|");
@@ -185,6 +230,7 @@ function groupOfUser(groups, userId) {
 function notificationRelevant(n, me) {
   if (!me || n.createdBy === me.id) return false;
   if (n.audience === "all") return me.status === "approved";
+  if (n.audience === "students") return canSeeAnnouncements(me);
   if (n.audience === "reps") return isRepUser(me);
   if (n.audience === "admin") return isAdminUser(me);
   if (n.audience === "user") return n.toUserId === me.id;
@@ -309,7 +355,8 @@ function emptyDemoData() {
     actions: [],
     groups: [],
     notifications: [],
-    requests: []
+    requests: [],
+    announcements: []
   };
 }
 
@@ -342,7 +389,8 @@ class LocalStore {
         actions: parsed.actions || [],
         groups: parsed.groups || [],
         notifications: parsed.notifications || [],
-        requests: parsed.requests || []
+        requests: parsed.requests || [],
+        announcements: parsed.announcements || []
       };
     } catch (e) { return emptyDemoData(); }
   }
@@ -355,7 +403,8 @@ class LocalStore {
       users: this.data.users.map(publicUser),
       rules: this.data.rules, actions: this.data.actions,
       groups: this.data.groups, notifications: this.data.notifications,
-      requests: this.data.requests || []
+      requests: this.data.requests || [],
+      announcements: canSeeAnnouncements(me) ? (this.data.announcements || []) : []
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
@@ -387,7 +436,7 @@ class LocalStore {
     };
     this.data.users.push(user);
     if (!isAdmin) {
-      this.notify(role === "teacher" ? "admin" : "reps",
+      this.notify("reps",
         fullName(user) + (role === "teacher" ? " si è registrato come professore/professoressa e aspetta l'approvazione di un rappresentante di classe."
           : " si è registrato e aspetta di essere approvato."), user.id);
     }
@@ -430,6 +479,7 @@ class LocalStore {
     this.data.actions = this.data.actions.filter((a) => a.targetId !== userId && a.reporterId !== userId);
     this.data.notifications = this.data.notifications.filter((n) => n.createdBy !== userId && n.toUserId !== userId);
     this.data.requests = (this.data.requests || []).filter((r) => r.authorId !== userId);
+    this.data.announcements = (this.data.announcements || []).filter((a) => a.authorId !== userId);
     this.data.groups.forEach((g) => {
       g.memberIds = (g.memberIds || []).filter((id) => id !== userId);
       if (g.leaderId === userId) g.leaderId = "";
@@ -519,9 +569,9 @@ class LocalStore {
   }
   async renameUser(userId, firstName, lastName) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può correggere i nomi degli altri.");
     const target = this.data.users.find((u) => u.id === userId);
     if (!target) throw new Error("Utente non trovato.");
+    if (!canRenameUser(me, target)) throw new Error("Solo un rappresentante di classe può correggere i nomi degli altri.");
     if (target.isAdmin) throw new Error("Il nome dell'amministratore non si cambia da qui.");
     const slug = validNameParts(firstName, lastName);
     if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
@@ -549,8 +599,50 @@ class LocalStore {
   }
   async deleteRule(ruleId) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare una regola.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono eliminare una regola.");
     this.data.rules = this.data.rules.filter((r) => r.id !== ruleId);
+    this.save(); this.emit();
+  }
+  async updateRule(ruleId, title, points) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono modificare le regole.");
+    const rule = this.data.rules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error("Regola non trovata.");
+    title = String(title || "").trim();
+    if (!title) throw new Error("Scrivi il titolo della regola.");
+    if (!validateRulePoints(points)) throw new Error("I punti devono essere da -15 a +15, senza lo zero.");
+    if (this.data.rules.some((r) => r.id !== ruleId &&
+        r.title.trim().toLowerCase() === title.toLowerCase())) {
+      throw new Error("Questa regola esiste già nel regolamento.");
+    }
+    // Solo titolo e punti della regola: le azioni già approvate
+    // conservano i punti che avevano quando sono state approvate.
+    rule.title = title;
+    rule.points = points;
+    this.save(); this.emit();
+    return rule;
+  }
+  async deleteAction(actionId) {
+    const me = this.requireMe();
+    const action = this.data.actions.find((a) => a.id === actionId);
+    if (!action) throw new Error("Azione non trovata.");
+    if (!canDeleteAction(me, action)) {
+      throw new Error("Puoi togliere solo le tue segnalazioni ancora in attesa. Per le altre chiedi a un rappresentante di classe.");
+    }
+    const snapshot = Object.assign({}, action);
+    this.data.actions = this.data.actions.filter((a) => a.id !== actionId);
+    const text = actionDeletedNotification(snapshot, fullName(me));
+    const notified = new Set([me.id]);
+    [snapshot.targetId, snapshot.reporterId].forEach((userId) => {
+      if (userId && !notified.has(userId)) {
+        notified.add(userId);
+        this.notify("user", text, me.id, userId);
+      }
+    });
+    if (!isRepUser(me)) {
+      this.notify("reps", fullName(me) + " ha tolto una sua segnalazione in attesa per " +
+        snapshot.targetName + ": " + snapshot.ruleTitle + ".", me.id);
+    }
     this.save(); this.emit();
   }
   async reportAction(targetId, ruleId, note) {
@@ -641,7 +733,7 @@ class LocalStore {
   }
   async createGroup(name) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può creare i gruppi.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono creare i gruppi.");
     name = String(name || "").trim();
     if (!name) throw new Error("Scrivi il nome del gruppo.");
     const group = { id: uid(), name, leaderId: "", memberIds: [], createdAt: Date.now() };
@@ -654,13 +746,13 @@ class LocalStore {
     const group = this.data.groups.find((g) => g.id === groupId);
     if (!group) throw new Error("Gruppo non trovato.");
     const isLeader = group.leaderId === me.id;
-    if (!isAdminUser(me) && !isLeader) throw new Error("Non hai il permesso di modificare questo gruppo.");
+    if (!isRepUser(me) && !isLeader) throw new Error("Non hai il permesso di modificare questo gruppo.");
     if (name !== undefined) {
       name = String(name).trim();
       if (!name) throw new Error("Il nome del gruppo non può essere vuoto.");
       group.name = name;
     }
-    if (isAdminUser(me) && memberIds !== undefined) {
+    if (isRepUser(me) && memberIds !== undefined) {
       const valid = memberIds.filter((id) => {
         const u = this.data.users.find((x) => x.id === id);
         return u && u.role === "student" && u.status === "approved";
@@ -671,14 +763,14 @@ class LocalStore {
       group.memberIds = valid;
       if (group.leaderId && !valid.includes(group.leaderId)) group.leaderId = "";
     }
-    if (isAdminUser(me) && leaderId !== undefined) {
+    if (isRepUser(me) && leaderId !== undefined) {
       group.leaderId = group.memberIds.includes(leaderId) ? leaderId : "";
     }
     this.save(); this.emit();
   }
   async deleteGroup(groupId) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare un gruppo.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono eliminare un gruppo.");
     this.data.groups = this.data.groups.filter((g) => g.id !== groupId);
     this.save(); this.emit();
   }
@@ -735,6 +827,39 @@ class LocalStore {
     if (this.data.requests.length === before) throw new Error("Richiesta non trovata.");
     this.save(); this.emit();
   }
+  async createAnnouncement(text) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono scrivere comunicazioni.");
+    const clean = cleanAnnouncementText(text);
+    const now = Date.now();
+    const announcement = {
+      id: uid(), text: clean, authorId: me.id, authorName: fullName(me),
+      createdAt: now, updatedAt: now
+    };
+    if (!Array.isArray(this.data.announcements)) this.data.announcements = [];
+    this.data.announcements.push(announcement);
+    this.notify("students", announcementNotificationText(fullName(me), clean), me.id);
+    this.save(); this.emit();
+    return announcement;
+  }
+  async updateAnnouncement(announcementId, text) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono modificare le comunicazioni.");
+    const announcement = (this.data.announcements || []).find((a) => a.id === announcementId);
+    if (!announcement) throw new Error("Comunicazione non trovata.");
+    announcement.text = cleanAnnouncementText(text);
+    announcement.updatedAt = Date.now();
+    this.save(); this.emit();
+    return announcement;
+  }
+  async deleteAnnouncement(announcementId) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono eliminare le comunicazioni.");
+    const before = (this.data.announcements || []).length;
+    this.data.announcements = (this.data.announcements || []).filter((a) => a.id !== announcementId);
+    if (this.data.announcements.length === before) throw new Error("Comunicazione non trovata.");
+    this.save(); this.emit();
+  }
   async markNotificationsRead() {
     const me = this.me();
     if (!me) return;
@@ -773,7 +898,8 @@ class FirebaseStore {
     this.busyAuth = false;
     this.requestsUnsub = null;
     this.requestsMode = "";
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [] };
+    this.announcementsUnsub = null;
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [] };
     this.unsubscribers = [];
     firebase.initializeApp(config);
     this.auth = firebase.auth();
@@ -791,7 +917,8 @@ class FirebaseStore {
       users: this.collections.users, rules: this.collections.rules,
       actions: this.collections.actions, groups: this.collections.groups,
       notifications: this.collections.notifications,
-      requests: this.collections.requests || []
+      requests: this.collections.requests || [],
+      announcements: canSeeAnnouncements(this.meDoc) ? (this.collections.announcements || []) : []
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
@@ -801,6 +928,8 @@ class FirebaseStore {
     if (this.requestsUnsub) { try { this.requestsUnsub(); } catch (e) {} }
     this.requestsUnsub = null;
     this.requestsMode = "";
+    if (this.announcementsUnsub) { try { this.announcementsUnsub(); } catch (e) {} }
+    this.announcementsUnsub = null;
   }
   onAuth(user) {
     this.readyFlag = true;
@@ -809,7 +938,7 @@ class FirebaseStore {
     this.subscribedAll = false;
     this.clearSubs();
     this.meDoc = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [] };
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [] };
     if (!user) { this.emit(); return; }
     const unsubMe = this.db.collection("users").doc(user.uid).onSnapshot((doc) => {
       this.meDoc = doc.exists ? Object.assign({ id: doc.id }, doc.data()) : null;
@@ -818,6 +947,7 @@ class FirebaseStore {
         // Se Simone nomina o toglie un rappresentante mentre è dentro,
         // la lettura delle richieste passa da "solo le mie" a "tutte" o viceversa.
         this.subscribeRequests();
+        this.subscribeAnnouncements();
       }
       this.emit();
     }, () => this.emit());
@@ -841,10 +971,26 @@ class FirebaseStore {
       this.emit();
     }, () => {});
   }
+  subscribeAnnouncements() {
+    // Solo studenti: la professoressa non si iscrive nemmeno, e le
+    // regole Firestore le negano la lettura delle comunicazioni.
+    if (!canSeeAnnouncements(this.meDoc)) {
+      if (this.announcementsUnsub) { try { this.announcementsUnsub(); } catch (e) {} }
+      this.announcementsUnsub = null;
+      this.collections.announcements = [];
+      return;
+    }
+    if (this.announcementsUnsub) return;
+    this.announcementsUnsub = this.db.collection("announcements").onSnapshot((snap) => {
+      this.collections.announcements = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+      this.emit();
+    }, () => {});
+  }
   subscribeAll() {
     if (this.subscribedAll) return;
     this.subscribedAll = true;
     this.subscribeRequests();
+    this.subscribeAnnouncements();
     ["users", "rules", "actions", "groups", "notifications"].forEach((name) => {
       const unsub = this.db.collection(name).onSnapshot((snap) => {
         this.collections[name] = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
@@ -884,7 +1030,7 @@ class FirebaseStore {
     if (isAdmin) {
       await this.db.collection("meta").doc("app").set({ adminUid: uid, createdAt: Date.now() });
     } else {
-      await this.notifySafe(role === "teacher" ? "admin" : "reps",
+      await this.notifySafe("reps",
         firstName + " " + lastName + (role === "teacher"
           ? " si è registrato come professore/professoressa e aspetta l'approvazione di un rappresentante di classe."
           : " si è registrato e aspetta di essere approvato."), uid);
@@ -1082,12 +1228,26 @@ class FirebaseStore {
     (this.collections.requests || [])
       .filter((r) => r.authorId === userId)
       .forEach((r) => ops.push((batch) => batch.delete(this.db.collection("requests").doc(r.id))));
+    (this.collections.announcements || [])
+      .filter((a) => a.authorId === userId)
+      .forEach((a) => ops.push((batch) => batch.delete(this.db.collection("announcements").doc(a.id))));
     this.collections.groups
       .filter((g) => (g.memberIds || []).includes(userId) || g.leaderId === userId)
       .forEach((g) => ops.push((batch) => batch.update(this.db.collection("groups").doc(g.id), {
         memberIds: (g.memberIds || []).filter((id) => id !== userId),
         leaderId: g.leaderId === userId ? "" : (g.leaderId || "")
       })));
+    if (ops.length <= 498) {
+      // Un solo lotto con profilo e nome: le regole vedono che l'account
+      // sparisce insieme alle sue azioni, anche quando uno studente
+      // elimina il proprio account.
+      const batch = this.db.batch();
+      ops.forEach((op) => op(batch));
+      if (target.slug) batch.delete(this.db.collection("usernames").doc(target.slug));
+      batch.delete(this.db.collection("users").doc(userId));
+      await batch.commit();
+      return;
+    }
     // Lotti da 400: profilo e nome per ultimi, cosi' se qualcosa si
     // interrompe l'account resta visibile e si puo' riprovare.
     for (let i = 0; i < ops.length; i += 400) {
@@ -1203,9 +1363,9 @@ class FirebaseStore {
   }
   async renameUser(userId, firstName, lastName) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può correggere i nomi degli altri.");
     const target = this.collections.users.find((u) => u.id === userId);
     if (!target) throw new Error("Utente non trovato.");
+    if (!canRenameUser(me, target)) throw new Error("Solo un rappresentante di classe può correggere i nomi degli altri.");
     if (target.isAdmin) throw new Error("Il nome dell'amministratore non si cambia da qui.");
     const slug = validNameParts(firstName, lastName);
     if (!slug) throw new Error("Scrivi nome e cognome veri, con le lettere.");
@@ -1215,15 +1375,19 @@ class FirebaseStore {
       if (existing.exists) throw new Error("Esiste già un account con questo nome e cognome.");
     }
     try {
-      await this.db.collection("users").doc(userId).update({
+      // Un solo lotto: profilo e nome di accesso cambiano insieme, cosi'
+      // le regole possono verificare il nuovo nome e liberare il vecchio.
+      const batch = this.db.batch();
+      batch.update(this.db.collection("users").doc(userId), {
         firstName: firstName.trim(), lastName: lastName.trim(), slug
       });
       if (slug !== target.slug) {
-        await this.db.collection("usernames").doc(slug).set({ uid: userId, email: target.email });
-        await this.db.collection("usernames").doc(target.slug).delete().catch(() => {});
+        batch.set(this.db.collection("usernames").doc(slug), { uid: userId, email: target.email });
+        if (target.slug) batch.delete(this.db.collection("usernames").doc(target.slug));
       }
+      await batch.commit();
     } catch (e) {
-      throw operationError(e, "Nome non corretto: il database ha rifiutato la modifica. Solo Simone può correggere i nomi degli altri.");
+      throw operationError(e, "Nome non corretto: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
   }
   async createRule(title, points) {
@@ -1248,9 +1412,54 @@ class FirebaseStore {
   }
   async deleteRule(ruleId) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare una regola.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono eliminare una regola.");
     try { await this.db.collection("rules").doc(ruleId).delete(); }
-    catch (e) { throw operationError(e, "Regola non eliminata: il database ha rifiutato la modifica. Solo Simone può eliminare le regole."); }
+    catch (e) { throw operationError(e, "Regola non eliminata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
+  }
+  async updateRule(ruleId, title, points) {
+    const me = this.requireMe();
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono modificare le regole.");
+    const rule = this.collections.rules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error("Regola non trovata.");
+    title = String(title || "").trim();
+    if (!title) throw new Error("Scrivi il titolo della regola.");
+    if (!validateRulePoints(points)) throw new Error("I punti devono essere da -15 a +15, senza lo zero.");
+    if (this.collections.rules.some((r) => r.id !== ruleId &&
+        r.title.trim().toLowerCase() === title.toLowerCase())) {
+      throw new Error("Questa regola esiste già nel regolamento.");
+    }
+    try {
+      // Solo titolo e punti: le azioni già approvate conservano i loro punti.
+      await this.db.collection("rules").doc(ruleId).update({ title, points });
+    } catch (e) {
+      throw operationError(e, "Regola non modificata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+  }
+  async deleteAction(actionId) {
+    const me = this.requireMe();
+    const action = this.collections.actions.find((a) => a.id === actionId);
+    if (!action) throw new Error("Azione non trovata.");
+    if (!canDeleteAction(me, action)) {
+      throw new Error("Puoi togliere solo le tue segnalazioni ancora in attesa. Per le altre chiedi a un rappresentante di classe.");
+    }
+    const snapshot = Object.assign({}, action);
+    try { await this.db.collection("actions").doc(actionId).delete(); }
+    catch (e) {
+      throw operationError(e, "Azione non tolta: il database ha rifiutato la modifica. Puoi togliere solo le tue segnalazioni in attesa; per le altre serve un rappresentante di classe.");
+    }
+    const text = actionDeletedNotification(snapshot, fullName(me));
+    const notified = new Set([me.id]);
+    for (const userId of [snapshot.targetId, snapshot.reporterId]) {
+      if (userId && !notified.has(userId)) {
+        notified.add(userId);
+        await this.notifySafe("user", text, me.id, userId);
+      }
+    }
+    if (!isRepUser(me)) {
+      await this.notifySafe("reps", fullName(me) +
+        " ha tolto una sua segnalazione in attesa per " + snapshot.targetName +
+        ": " + snapshot.ruleTitle + ".", me.id);
+    }
   }
   async reportAction(targetId, ruleId, note) {
     const me = this.requireMe();
@@ -1372,7 +1581,7 @@ class FirebaseStore {
   }
   async createGroup(name) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può creare i gruppi.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono creare i gruppi.");
     name = String(name || "").trim();
     if (!name) throw new Error("Scrivi il nome del gruppo.");
     let ref;
@@ -1381,7 +1590,7 @@ class FirebaseStore {
         name, leaderId: "", memberIds: [], createdAt: Date.now()
       });
     } catch (e) {
-      throw operationError(e, "Gruppo non creato: il database ha rifiutato la scrittura. Solo Simone può creare i gruppi.");
+      throw operationError(e, "Gruppo non creato: il database ha rifiutato la scrittura. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
     return { id: ref.id, name };
   }
@@ -1390,12 +1599,12 @@ class FirebaseStore {
     const group = this.collections.groups.find((g) => g.id === groupId);
     if (!group) throw new Error("Gruppo non trovato.");
     const isLeader = group.leaderId === me.id;
-    if (!isAdminUser(me) && !isLeader) throw new Error("Non hai il permesso di modificare questo gruppo.");
-    if (!isAdminUser(me)) {
+    if (!isRepUser(me) && !isLeader) throw new Error("Non hai il permesso di modificare questo gruppo.");
+    if (!isRepUser(me)) {
       const cleanName = String(name || "").trim();
       if (!cleanName) throw new Error("Il nome del gruppo non può essere vuoto.");
       try { await this.db.collection("groups").doc(groupId).update({ name: cleanName }); }
-      catch (e) { throw operationError(e, "Nome del gruppo non cambiato: il database ha rifiutato la modifica. Può cambiarlo solo l'amministratore o il rappresentante del gruppo."); }
+      catch (e) { throw operationError(e, "Nome del gruppo non cambiato: il database ha rifiutato la modifica. Può cambiarlo solo un rappresentante di classe o il rappresentante del gruppo."); }
       return;
     }
     const batch = this.db.batch();
@@ -1428,13 +1637,13 @@ class FirebaseStore {
     }
     batch.update(this.db.collection("groups").doc(groupId), update);
     try { await batch.commit(); }
-    catch (e) { throw operationError(e, "Gruppo non salvato: il database ha rifiutato la modifica. Solo Simone può assegnare le persone ai gruppi."); }
+    catch (e) { throw operationError(e, "Gruppo non salvato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
   }
   async deleteGroup(groupId) {
     const me = this.requireMe();
-    if (!isAdminUser(me)) throw new Error("Solo Simone può eliminare un gruppo.");
+    if (!isRepUser(me)) throw new Error("Solo i rappresentanti di classe possono eliminare un gruppo.");
     try { await this.db.collection("groups").doc(groupId).delete(); }
-    catch (e) { throw operationError(e, "Gruppo non eliminato: il database ha rifiutato la modifica. Solo Simone può eliminare i gruppi."); }
+    catch (e) { throw operationError(e, "Gruppo non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
   }
   async createRequest(type, text) {
     const me = this.requireMe();
@@ -1496,6 +1705,43 @@ class FirebaseStore {
       throw operationError(e, "Richiesta non eliminata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
     }
   }
+  async createAnnouncement(text) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono scrivere comunicazioni.");
+    const clean = cleanAnnouncementText(text);
+    const now = Date.now();
+    let ref;
+    try {
+      ref = await this.db.collection("announcements").add({
+        text: clean, authorId: me.id, authorName: fullName(me),
+        createdAt: now, updatedAt: now
+      });
+    } catch (e) {
+      throw operationError(e, "Comunicazione non pubblicata: il database ha rifiutato la scrittura. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+    await this.notifySafe("students", announcementNotificationText(fullName(me), clean), me.id);
+    return { id: ref.id };
+  }
+  async updateAnnouncement(announcementId, text) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono modificare le comunicazioni.");
+    const clean = cleanAnnouncementText(text);
+    try {
+      await this.db.collection("announcements").doc(announcementId).update({
+        text: clean, updatedAt: Date.now()
+      });
+    } catch (e) {
+      throw operationError(e, "Comunicazione non modificata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+  }
+  async deleteAnnouncement(announcementId) {
+    const me = this.requireMe();
+    if (!canWriteAnnouncements(me)) throw new Error("Solo i rappresentanti di classe possono eliminare le comunicazioni.");
+    try { await this.db.collection("announcements").doc(announcementId).delete(); }
+    catch (e) {
+      throw operationError(e, "Comunicazione non eliminata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+  }
   async markNotificationsRead() {
     const me = this.me();
     if (!me) return;
@@ -1552,6 +1798,11 @@ let photoPickerOpen = false;
 let photoRenderQueued = false;
 let photoSelectionToken = 0;
 let historyFilter = "";
+// Stato dei form che sopravvive ai render da snapshot/presenza:
+// bozze, sezioni <details> aperte e form appena svuotati dopo invio.
+const formDrafts = new Map();
+const detailsOpenState = new Map();
+const clearedFormKeys = new Set();
 let peopleFilter = "";
 let actionTargetId = "";
 let seenNotificationIds = null;
@@ -1616,52 +1867,114 @@ function screenHead(icon, title, desc) {
 function backButton(view, label) {
   return '<button type="button" class="ghost back-btn" data-action="nav" data-view="' + view + '">‹ ' + label + "</button>";
 }
-function captureFormState() {
+function formKeyOf(form) {
+  return (form.dataset.form || "") + "|" + (form.dataset.id || "");
+}
+function fieldKeyOf(form, el) {
+  const base = formKeyOf(form) + "|" + (el.name || "");
+  return (el.type === "checkbox" || el.type === "radio")
+    ? base + "|" + el.value : base;
+}
+function detailsKeyOf(details, index) {
+  if (details.dataset && details.dataset.detailsKey) return details.dataset.detailsKey;
+  const summary = details.querySelector ? details.querySelector("summary") : null;
+  const label = summary ? String(summary.textContent || "").trim() : "";
+  return "details|" + index + "|" + label;
+}
+function captureFormState(doc) {
+  const root = doc || (typeof document !== "undefined" ? document : null);
+  if (!root) return { saved: [], details: [] };
   const saved = [];
-  document.querySelectorAll("[data-form]").forEach((form) => {
+  root.querySelectorAll("[data-form]").forEach((form) => {
+    const key = formKeyOf(form);
+    if (clearedFormKeys.has(key)) return;
     form.querySelectorAll("input, select, textarea").forEach((el) => {
-      if (!el.name || el.type === "file" || el.type === "password") return;
-      saved.push({
+      if (!el.name || el.type === "file") return;
+      const item = {
+        key: fieldKeyOf(form, el),
         form: form.dataset.form, formId: form.dataset.id || "", name: el.name,
-        value: el.value, checked: el.checked, type: el.type
-      });
+        value: el.value, checked: !!el.checked, type: el.type || ""
+      };
+      // Le password si conservano solo per questo render, mai nelle bozze.
+      if (el.type !== "password") formDrafts.set(item.key, item);
+      saved.push(item);
     });
   });
-  const active = document.activeElement;
+  const details = [];
+  root.querySelectorAll("details").forEach((el, index) => {
+    const key = detailsKeyOf(el, index);
+    detailsOpenState.set(key, !!el.open);
+    details.push({ key, open: !!el.open });
+  });
+  const active = root.activeElement;
+  const activeForm = active && active.closest ? active.closest("[data-form]") : null;
   return {
     saved,
+    details,
     focusName: active && active.name ? active.name : "",
-    focusForm: active && active.closest("[data-form]") ? active.closest("[data-form]").dataset.form : "",
+    focusForm: activeForm ? activeForm.dataset.form : "",
+    focusFormId: activeForm ? (activeForm.dataset.id || "") : "",
     focusId: active && active.id ? active.id : "",
-    selectionStart: active && typeof active.selectionStart === "number" ? active.selectionStart : null
+    focusValue: active && (active.type === "checkbox" || active.type === "radio") ? active.value : "",
+    selectionStart: active && typeof active.selectionStart === "number" ? active.selectionStart : null,
+    selectionEnd: active && typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+    selectionDirection: active && active.selectionDirection ? active.selectionDirection : "none",
+    scrollY: typeof window !== "undefined" && typeof window.scrollY === "number" ? window.scrollY : null
   };
 }
-function restoreFormState(state) {
-  if (!state) return;
-  state.saved.forEach((item) => {
+function restoreFormState(state, doc) {
+  const root = doc || (typeof document !== "undefined" ? document : null);
+  if (!root) return;
+  // Sezioni aperte (es. "Aggiungi una regola"): mai chiuse da un render.
+  root.querySelectorAll("details").forEach((el, index) => {
+    const key = detailsKeyOf(el, index);
+    if (detailsOpenState.has(key)) el.open = !!detailsOpenState.get(key);
+  });
+  const items = new Map();
+  formDrafts.forEach((item, key) => items.set(key, item));
+  if (state && state.saved) state.saved.forEach((item) => items.set(item.key, item));
+  items.forEach((item) => {
+    if (clearedFormKeys.has(item.form + "|" + (item.formId || ""))) return;
     const selector = '[data-form="' + item.form + '"]' +
       (item.formId ? '[data-id="' + item.formId + '"]' : "") +
       ' [name="' + item.name + '"]';
-    document.querySelectorAll(selector).forEach((el) => {
+    root.querySelectorAll(selector).forEach((el) => {
       if (item.type === "checkbox" || item.type === "radio") {
-        if (el.value === item.value) el.checked = item.checked;
+        if (el.value === item.value) el.checked = !!item.checked;
       } else if (el.value !== item.value) {
         el.value = item.value;
       }
     });
   });
+  if (!state) return;
   let el = null;
   if (state.focusForm && state.focusName) {
-    el = document.querySelector('[data-form="' + state.focusForm + '"] [name="' + state.focusName + '"]');
+    const selector = '[data-form="' + state.focusForm + '"]' +
+      (state.focusFormId ? '[data-id="' + state.focusFormId + '"]' : "") +
+      ' [name="' + state.focusName + '"]';
+    const candidates = Array.from(root.querySelectorAll(selector));
+    el = candidates.find((c) => !state.focusValue || c.value === state.focusValue) || candidates[0] || null;
   } else if (state.focusId) {
-    el = document.getElementById(state.focusId);
+    el = root.getElementById(state.focusId);
   }
-  if (el && document.activeElement !== el) {
+  if (el && root.activeElement !== el) {
     el.focus({ preventScroll: true });
     if (state.selectionStart !== null && el.setSelectionRange) {
-      try { el.setSelectionRange(state.selectionStart, state.selectionStart); } catch (e) {}
+      try {
+        el.setSelectionRange(state.selectionStart,
+          state.selectionEnd === null ? state.selectionStart : state.selectionEnd,
+          state.selectionDirection || "none");
+      } catch (e) {}
     }
   }
+}
+function clearFormDraft(formKind, formId, detailsKey) {
+  const key = formKind + "|" + (formId || "");
+  clearedFormKeys.add(key);
+  Array.from(formDrafts.keys()).forEach((k) => {
+    if (k.startsWith(key + "|")) formDrafts.delete(k);
+  });
+  if (detailsKey) detailsOpenState.set(detailsKey, false);
 }
 function maybeSeedDefaultRules() {
   if (!S || !S.me || S.me.status !== "approved" || !isRepUser(S.me)) return;
@@ -1743,6 +2056,11 @@ function render(force) {
   if (viewKey === "accesso") bindAuthPhoto();
   bindProfilePhoto();
   restoreFormState(formState);
+  clearedFormKeys.clear();
+  if (!changed && formState.scrollY !== null && typeof window !== "undefined" &&
+      Math.abs(window.scrollY - formState.scrollY) > 2) {
+    window.scrollTo(0, formState.scrollY);
+  }
   if (currentView === "notifiche" && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
   }
@@ -1785,7 +2103,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=15" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=16" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1876,7 +2194,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=15" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=16" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1904,9 +2222,52 @@ function homeView() {
     shortcut("classifiche", "Classifica") +
     shortcut("regolamento", "Regole") +
     "</div>";
+  if (canSeeAnnouncements(S.me)) html += announcementsSection();
   return html;
 }
-function actionRow(a) {
+function announcementsSection() {
+  const list = sortAnnouncements(S.announcements || []);
+  const rep = canWriteAnnouncements(S.me);
+  let html = '<section class="card announcements-card"><h2>Comunicazioni</h2>' +
+    '<p class="muted small">Messaggi dei rappresentanti di classe per gli studenti.</p>';
+  if (rep) {
+    html += '<details class="disclosure announcement-form" data-details-key="create-announcement">' +
+      "<summary>Scrivi una comunicazione</summary>" +
+      '<div class="disclosure-body"><form data-form="create-announcement">' +
+      '<label for="announcement-text" style="margin-top:0">Comunicazione per gli studenti</label>' +
+      '<textarea id="announcement-text" name="text" maxlength="' + ANNOUNCEMENT_TEXT_MAX +
+      '" placeholder="Esempio: domani ricordatevi il quaderno di matematica" required></textarea>' +
+      '<p class="help">La vedono solo gli studenti, non la professoressa. Massimo ' +
+      ANNOUNCEMENT_TEXT_MAX + ' caratteri.</p>' +
+      '<div class="actions-row"><button type="submit">Pubblica</button></div></form></div></details>';
+  }
+  if (!list.length) {
+    html += '<div class="empty">Nessuna comunicazione per ora.</div>';
+  } else {
+    html += '<div class="announcement-list">' + list.map((a) => {
+      let card = '<article class="announcement-item">' +
+        '<div class="announcement-text">' + esc(a.text) + "</div>" +
+        '<div class="row-sub wrap-sub">' + esc(a.authorName || "Rappresentante di classe") +
+        " · " + fmtDate(a.createdAt) +
+        (a.updatedAt && a.updatedAt !== a.createdAt ? " · modificata" : "") + "</div>";
+      if (rep) {
+        card += '<details class="disclosure announcement-edit" data-details-key="edit-announcement-' + a.id + '">' +
+          "<summary>Modifica</summary>" +
+          '<div class="disclosure-body"><form data-form="update-announcement" data-id="' + a.id + '">' +
+          '<label style="margin-top:0">Testo della comunicazione</label>' +
+          '<textarea name="text" maxlength="' + ANNOUNCEMENT_TEXT_MAX + '" required>' +
+          esc(a.text) + "</textarea>" +
+          '<div class="actions-row"><button type="submit" class="small-btn">Salva comunicazione</button></div>' +
+          "</form></div></details>" +
+          '<div class="inline-actions"><button type="button" class="danger small-btn" ' +
+          'data-action="delete-announcement" data-id="' + a.id + '">Elimina comunicazione</button></div>';
+      }
+      return card + "</article>";
+    }).join("") + "</div>";
+  }
+  return html + "</section>";
+}
+function actionRow(a, showDelete) {
   const target = userById(a.targetId);
   const isDuplicate = a.status === "duplicate";
   const decidedText = isDuplicate
@@ -1920,7 +2281,10 @@ function actionRow(a) {
     '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + decidedText +
     " · " + fmtDate(a.decidedAt || a.createdAt) +
     (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" +
-    (isDuplicate ? '<span class="points-pill duplicate">0 punti</span>' : pointsPill(a.points)) + "</div>";
+    (isDuplicate ? '<span class="points-pill duplicate">0 punti</span>' : pointsPill(a.points)) +
+    (showDelete && canDeleteAction(S.me, a)
+      ? '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>'
+      : "") + "</div>";
 }
 function personeView() {
   const points = computePoints(S.users, S.actions);
@@ -2155,12 +2519,37 @@ function classificheView() {
 function regolamentoView() {
   const positive = S.rules.filter((r) => r.points > 0).sort((a, b) => b.points - a.points);
   const negative = S.rules.filter((r) => r.points < 0).sort((a, b) => a.points - b.points);
-  const ruleRow = (r) => '<div class="row-item"><div class="row-main">' +
-    '<div class="row-title"><span class="name-text">' + esc(r.title) + "</span></div>" +
-    (r.createdByName ? '<div class="row-sub">Aggiunta da ' + esc(r.createdByName) + "</div>" : "") + "</div>" +
-    pointsPill(r.points) +
-    (isAdminUser(S.me) ? '<button type="button" class="danger small-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
-    "</div>";
+  const pointsOptions = (selected) => {
+    let options = "";
+    for (let p = 15; p >= -15; p--) {
+      if (p === 0) continue;
+      options += '<option value="' + p + '"' + (p === selected ? " selected" : "") + ">" +
+        fmtPoints(p) + " punti</option>";
+    }
+    return options;
+  };
+  const ruleRow = (r) => {
+    let row = '<div class="row-item"><div class="row-main">' +
+      '<div class="row-title"><span class="name-text">' + esc(r.title) + "</span></div>" +
+      (r.createdByName ? '<div class="row-sub">Aggiunta da ' + esc(r.createdByName) + "</div>" : "") + "</div>" +
+      pointsPill(r.points) +
+      (isRepUser(S.me) ? '<button type="button" class="danger small-btn" data-action="delete-rule" data-id="' + r.id + '">Elimina</button>' : "") +
+      "</div>";
+    if (isRepUser(S.me)) {
+      row += '<details class="disclosure rule-edit" data-details-key="edit-rule-' + r.id + '">' +
+        "<summary>Modifica regola</summary>" +
+        '<div class="disclosure-body"><form data-form="update-rule" data-id="' + r.id + '">' +
+        '<label style="margin-top:0">Titolo breve della regola</label>' +
+        '<input name="title" maxlength="90" value="' + esc(r.title) + '" required>' +
+        "<label>Quanto vale?</label>" +
+        '<select name="points">' + pointsOptions(r.points) + "</select>" +
+        '<p class="help">La modifica vale per le azioni future. Le azioni già approvate ' +
+        "conservano i punti che avevano quando sono state approvate.</p>" +
+        '<div class="actions-row"><button type="submit" class="small-btn">Salva regola</button></div>' +
+        "</form></div></details>";
+    }
+    return row;
+  };
   let html = screenHead("regolamento", "Regole",
     "Ogni regola vale da -15 a +15 punti, dopo l'approvazione di un rappresentante.");
   if (isRepUser(S.me)) html += ruleFormCard();
@@ -2182,7 +2571,7 @@ function ruleFormCard() {
     if (p === 0) continue;
     options += '<option value="' + p + '"' + (p === 1 ? " selected" : "") + ">" + fmtPoints(p) + " punti</option>";
   }
-  return '<details class="card disclosure"><summary>Aggiungi una regola</summary>' +
+  return '<details class="card disclosure" data-details-key="create-rule"><summary>Aggiungi una regola</summary>' +
     '<div class="disclosure-body">' +
     '<p class="muted small">Solo i rappresentanti possono farlo. Compare subito per tutti.</p>' +
     '<form data-form="create-rule"><label for="rule-title">Titolo breve della regola</label>' +
@@ -2227,6 +2616,8 @@ function pendingActionsCard() {
             '<div class="duplicate-report"><strong>' + esc(a.reporterName) + "</strong> · " +
             fmtTime(a.createdAt) +
             (a.note ? '<div class="row-sub wrap-sub">Nota: ' + esc(a.note) + "</div>" : "") +
+            '<div class="inline-actions"><button type="button" class="danger small-btn" ' +
+            'data-action="delete-action" data-id="' + a.id + '">Togli segnalazione</button></div>' +
             "</div>").join("") + "</div>" +
           warning + ownMessage +
           (ownReport ? "" :
@@ -2245,28 +2636,47 @@ function pendingActionsCard() {
         '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
         (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div>" + warning + ownMessage + "</div>" +
         pointsPill(a.points) +
+        '<div class="inline-actions" style="padding-left:0">' +
         (ownReport ? "" :
-          '<div class="inline-actions" style="padding-left:0">' +
           '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
-          '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>' +
-          "</div>") + "</div>";
+          '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>') +
+        '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>' +
+        "</div></div>";
     }).join("") + "</div>";
   }
   return html + "</section>";
 }
 function cronologiaView() {
   const students = approvedStudents();
+  const ownPending = S.me.role === "student"
+    ? S.actions.filter((a) => a.status === "pending" && a.reporterId === S.me.id)
+        .sort((a, b) => b.createdAt - a.createdAt)
+    : [];
   let list = dedupeActionsById(S.actions).filter((a) => a.status === "approved" || a.status === "duplicate");
   if (historyFilter) list = list.filter((a) => a.targetId === historyFilter);
   list = list.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
+  let ownHtml = "";
+  if (ownPending.length) {
+    ownHtml = '<section class="card"><h2>Le tue segnalazioni in attesa</h2>' +
+      '<p class="muted small">Se hai segnalato per sbaglio, puoi toglierle finché un rappresentante non le approva.</p>' +
+      '<div class="list">' + ownPending.map((a) =>
+        '<div class="row-item"><div class="row-main">' +
+        '<div class="row-title"><span class="name-text">' + esc(a.targetName) + " — " + esc(a.ruleTitle) + "</span></div>" +
+        '<div class="row-sub wrap-sub">In attesa di approvazione · ' + fmtDate(a.createdAt) +
+        (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" +
+        pointsPill(a.points) +
+        '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli</button>' +
+        "</div>").join("") + "</div></section>";
+  }
   return screenHead("cronologia", "Cronologia", "Le azioni approvate, i punti assegnati o tolti e i doppioni senza punti.") +
+    ownHtml +
     '<section class="card"><label for="history-filter" style="margin-top:0">Mostra solo le azioni di</label>' +
     '<select id="history-filter" data-change="history-filter">' +
     '<option value="">Tutta la classe</option>' +
     students.map((u) => '<option value="' + u.id + '"' + (historyFilter === u.id ? " selected" : "") + ">" +
       esc(fullName(u)) + "</option>").join("") + "</select></section>" +
     '<section class="card">' +
-    (list.length ? '<div class="list">' + list.map(actionRow).join("") + "</div>"
+    (list.length ? '<div class="list">' + list.map((a) => actionRow(a, true)).join("") + "</div>"
       : '<div class="empty">Nessuna azione approvata o doppione da mostrare.</div>') + "</section>";
 }
 function gruppiView() {
@@ -2274,8 +2684,8 @@ function gruppiView() {
   const ranking = rankGroups(S.groups, points);
   let html = screenHead("gruppi", "Gruppi",
     "I rappresentanti di classe creano i gruppi. Il rappresentante di ogni gruppo può cambiarne il nome.");
-  if (isAdminUser(S.me)) {
-    html += '<details class="card disclosure"><summary>Crea un nuovo gruppo</summary>' +
+  if (isRepUser(S.me)) {
+    html += '<details class="card disclosure" data-details-key="create-group"><summary>Crea un nuovo gruppo</summary>' +
       '<div class="disclosure-body"><form data-form="create-group">' +
       '<label for="group-name" style="margin-top:0">Nome del gruppo</label>' +
       '<input id="group-name" name="name" maxlength="60" placeholder="Esempio: Gruppo A" required>' +
@@ -2299,15 +2709,16 @@ function gruppiView() {
       (g.leaderId === u.id ? '<span class="tag gold">Rappresentante</span>' : "") + "</div></div>" +
       pointsPill(points[u.id] || 0) + "</div>").join("") + "</div>"
       : '<div class="empty">Nessuna persona in questo gruppo per ora.</div>';
-    if (g.leaderId === S.me.id && !isAdminUser(S.me)) {
+    if (g.leaderId === S.me.id && !isRepUser(S.me)) {
       card += '<hr class="sep"><form data-form="rename-group" data-id="' + g.id + '">' +
         '<label style="margin-top:0">Nuovo nome del tuo gruppo</label>' +
         '<input name="name" maxlength="60" value="' + esc(g.name) + '" required>' +
         '<div class="actions-row"><button type="submit" class="secondary">Cambia nome</button></div></form>';
     }
-    if (isAdminUser(S.me)) {
+    if (isRepUser(S.me)) {
       const students = approvedStudents();
-      card += '<hr class="sep"><details class="disclosure" style="box-shadow:none;border:0;margin:0">' +
+      card += '<hr class="sep"><details class="disclosure" data-details-key="manage-group-' + g.id +
+        '" style="box-shadow:none;border:0;margin:0">' +
         "<summary style=\"padding:4px 0\">Modifica gruppo</summary>" +
         '<div class="disclosure-body" style="padding:8px 0 0">' +
         '<form data-form="manage-group" data-id="' + g.id + '">' +
@@ -2459,7 +2870,7 @@ function accountControls(u) {
     controls.push('<button type="button" class="secondary small-btn" data-action="toggle-silence" data-id="' + u.id + '">' +
       (u.silenced ? "Riattiva" : "Silenzia") + "</button>");
   }
-  if (isAdminUser(S.me) && !u.isAdmin && u.id !== S.me.id) {
+  if (canRenameUser(S.me, u)) {
     controls.push('<button type="button" class="secondary small-btn" data-action="rename-user" data-id="' + u.id + '">Correggi nome</button>');
   }
   if (canDeleteAccount(S.me, u)) {
@@ -2491,7 +2902,7 @@ function gestioneView() {
       return '<div class="row-item manage-row">' + avatarHtml(u, "small-av", false) +
         '<div class="row-main">' + nameTitle(u, true) +
         '<div class="row-sub wrap-sub">' + esc(roleLabel(u)) + " · registrato il " + fmtDate(u.createdAt) +
-        (u.role === "teacher" && !isAdminUser(S.me) ? " · può approvarlo un rappresentante di classe" : "") + "</div></div>" +
+        "</div></div>" +
         (controls.length ? '<div class="inline-actions">' + controls.join("") + "</div>" : "") +
         "</div>";
     }).join("") + "</div>";
@@ -2670,7 +3081,7 @@ function tutorialSlidesFor(user) {
   ];
   if (isRepUser(user)) {
     slides.push({ tone: "slate", title: "Il tuo compito da rappresentante",
-      text: "Approvi registrazioni e azioni da Cose da approvare e rispondi in Domande e richieste. Non puoi approvare le tue segnalazioni: lo fa un altro rappresentante. Tocca la tua foto in alto a destra per il tuo account.",
+      text: "Approvi registrazioni e azioni, gestisci gruppi, regole e comunicazioni per gli studenti e rispondi in Domande e richieste. Non puoi approvare le tue segnalazioni: lo fa un altro rappresentante. Tocca la tua foto in alto a destra per il tuo account.",
       mock: tutMockQueue() });
   } else {
     slides.push({ tone: "cyan", title: "Tutto il resto è in Altro",
@@ -3326,6 +3737,33 @@ function bindEvents() {
         });
         if (ok) await run(() => store.deleteRequest(id), "Richiesta eliminata.");
       }
+      else if (action === "delete-announcement") {
+        const announcement = (S.announcements || []).find((a) => a.id === id);
+        const ok = await confirmDialog({
+          title: "Eliminare la comunicazione?",
+          message: "Vuoi eliminare per sempre questa comunicazione?" +
+            (announcement ? " \u00ab" + announcement.text.slice(0, 140) + "\u00bb" : ""),
+          confirmLabel: "Sì, elimina", danger: true
+        });
+        if (ok) await run(() => store.deleteAnnouncement(id), "Comunicazione eliminata.");
+      }
+      else if (action === "delete-action") {
+        const targetAction = S.actions.find((a) => a.id === id);
+        if (!targetAction) return;
+        const ok = await confirmDialog({
+          title: "Togliere questa azione?",
+          message: "Vuoi togliere per sempre l'azione di " + targetAction.targetName +
+            ": " + targetAction.ruleTitle + " (" + fmtPoints(targetAction.points) + " punti)?" +
+            (targetAction.status === "approved"
+              ? " Era già approvata: i punti si tolgono subito dalla classifica e dai gruppi."
+              : " Non è ancora approvata: nessun punto verrà assegnato."),
+          confirmLabel: "Sì, togli azione", danger: true
+        });
+        if (ok) await run(() => store.deleteAction(id),
+          targetAction.status === "approved"
+            ? "Azione tolta: punti rimossi dalla classifica."
+            : "Segnalazione tolta.");
+      }
       else if (action === "delete-rule") {
         const ok = await confirmDialog({
           title: "Eliminare la regola?",
@@ -3355,7 +3793,7 @@ function bindEvents() {
           title: target.isClassRep ? "Togliere il rappresentante?" : "Nominare rappresentante?",
           message: target.isClassRep
             ? "Sei sicuro di togliere " + fullName(target) + " da rappresentante di classe?"
-            : "Sei sicuro di mettere " + fullName(target) + " come rappresentante di classe? Potrà approvare registrazioni e azioni ed eliminare account finti.",
+            : "Sei sicuro di mettere " + fullName(target) + " come rappresentante di classe? Avrà gli stessi poteri tuoi, tranne nominare altri rappresentanti.",
           confirmLabel: target.isClassRep ? "Sì, togli" : "Sì, nomina",
           danger: !!target.isClassRep
         });
@@ -3435,7 +3873,20 @@ function bindEvents() {
     }
   });
 
+  const rememberField = (event) => {
+    const el = event.target;
+    if (!el || !el.closest) return;
+    const form = el.closest("[data-form]");
+    if (!form || !el.name || el.type === "file" || el.type === "password") return;
+    clearedFormKeys.delete(formKeyOf(form));
+    formDrafts.set(fieldKeyOf(form, el), {
+      key: fieldKeyOf(form, el), form: form.dataset.form,
+      formId: form.dataset.id || "", name: el.name,
+      value: el.value, checked: !!el.checked, type: el.type || ""
+    });
+  };
   document.addEventListener("input", (event) => {
+    rememberField(event);
     if (event.target && event.target.id === "people-search") {
       peopleFilter = event.target.value;
       render();
@@ -3443,12 +3894,22 @@ function bindEvents() {
   });
 
   document.addEventListener("change", async (event) => {
+    rememberField(event);
     const el = event.target;
     if (el.dataset && el.dataset.change === "history-filter") {
       historyFilter = el.value;
       render();
     }
   });
+
+  // Apertura/chiusura delle sezioni: ricordata subito, cosi' un render
+  // da snapshot non chiude mai il form che si sta usando.
+  document.addEventListener("toggle", (event) => {
+    const el = event.target;
+    if (!el || el.tagName !== "DETAILS") return;
+    const all = Array.from(document.querySelectorAll("details"));
+    detailsOpenState.set(detailsKeyOf(el, all.indexOf(el)), !!el.open);
+  }, true);
 
   document.addEventListener("submit", async (event) => {
     const form = event.target.closest("[data-form]");
@@ -3492,30 +3953,56 @@ function bindEvents() {
       } else if (kind === "create-rule") {
         await run(() => store.createRule(data.get("title"), parseInt(data.get("points"), 10)),
           "Regola aggiunta al regolamento di tutti.");
-        form.reset();
+        clearFormDraft("create-rule", "", "create-rule");
+        render();
+      } else if (kind === "update-rule") {
+        await run(() => store.updateRule(form.dataset.id, data.get("title"),
+          parseInt(data.get("points"), 10)),
+          "Regola modificata per le azioni future.");
+        clearFormDraft("update-rule", form.dataset.id, "edit-rule-" + form.dataset.id);
+        render();
+      } else if (kind === "create-announcement") {
+        await run(() => store.createAnnouncement(data.get("text")),
+          "Comunicazione pubblicata per gli studenti.");
+        clearFormDraft("create-announcement", "", "create-announcement");
+        render();
+      } else if (kind === "update-announcement") {
+        await run(() => store.updateAnnouncement(form.dataset.id, data.get("text")),
+          "Comunicazione modificata.");
+        clearFormDraft("update-announcement", form.dataset.id,
+          "edit-announcement-" + form.dataset.id);
+        render();
       } else if (kind === "report-action") {
         await run(() => store.reportAction(data.get("targetId"), data.get("ruleId"), data.get("note")),
           "Azione inviata: un rappresentante deve approvarla.");
-        form.reset();
+        clearFormDraft("report-action", "", "");
         currentView = "persone";
         render();
       } else if (kind === "create-request") {
         await run(() => store.createRequest(data.get("type"), data.get("text")),
           "Richiesta inviata ai rappresentanti di classe.");
-        form.reset();
+        clearFormDraft("create-request", "", "");
+        render();
       } else if (kind === "reply-request") {
         await run(() => store.replyToRequest(form.dataset.id, data.get("reply")),
           "Risposta inviata.");
+        clearFormDraft("reply-request", form.dataset.id, "");
+        render();
       } else if (kind === "create-group") {
         await run(() => store.createGroup(data.get("name")), "Gruppo creato. Ora assegna le persone.");
-        form.reset();
+        clearFormDraft("create-group", "", "create-group");
+        render();
       } else if (kind === "rename-group") {
         await run(() => store.updateGroup(form.dataset.id, { name: data.get("name") }), "Nome del gruppo cambiato.");
+        clearFormDraft("rename-group", form.dataset.id, "");
+        render();
       } else if (kind === "manage-group") {
         const memberIds = data.getAll("member");
         await run(() => store.updateGroup(form.dataset.id, {
           name: data.get("name"), memberIds, leaderId: data.get("leaderId") || ""
         }), "Gruppo salvato.");
+        clearFormDraft("manage-group", form.dataset.id, "manage-group-" + form.dataset.id);
+        render();
       } else if (kind === "change-password") {
         if (data.get("newPassword") !== data.get("newPassword2")) throw new Error("Le due nuove password non sono uguali.");
         await run(() => store.changePassword(data.get("currentPassword"), data.get("newPassword")),
@@ -3595,7 +4082,12 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     slugifyName, fullName, validateRulePoints, computePoints, groupPoints,
     rankGroups, rankStudents, groupOfUser, canApproveUser, isAdminUser,
-    isRepUser, canDeleteAccount, canSilenceUser, friendlyError, registrationError,
+    isRepUser, canDeleteAccount, canSilenceUser, canRenameUser,
+    canManageClassContent, canDeleteAction, actionDeletedNotification,
+    ANNOUNCEMENT_TEXT_MAX, cleanAnnouncementText, canSeeAnnouncements,
+    canWriteAnnouncements, sortAnnouncements, announcementNotificationText,
+    captureFormState, restoreFormState, clearFormDraft, formDrafts, detailsOpenState,
+    friendlyError, registrationError,
     notificationRelevant, operationError, showToast, hideToast,
     localDayKey, sameLocalDay, fmtTime, canDecideAction, duplicateActionKey,
     groupPendingActions, approvedSameDayAction, hasPendingIdenticalReport,

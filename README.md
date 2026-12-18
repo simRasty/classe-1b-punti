@@ -14,22 +14,34 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   e scelta Studente oppure Professore/Professoressa.
   L'accesso viene ricordato sul dispositivo.
 - Simone Rusticali, registrandosi per primo, diventa amministratore.
-  Solo lui può nominare i rappresentanti di classe, creare i gruppi,
-  assegnare le persone ai gruppi, nominare il rappresentante di ogni
-  gruppo e correggere i nomi scritti male. Non può vedere le password
-  degli altri: restano private.
-- Le nuove registrazioni restano in attesa: gli studenti vengono
-  approvati dai rappresentanti di classe o da Simone; il professore
-  o la professoressa viene approvato solo da Simone.
+  Solo lui può nominare o togliere i rappresentanti di classe.
+  I rappresentanti hanno gli stessi poteri dell'amministratore:
+  approvano studenti e professoressa, creano/modificano/eliminano
+  gruppi e regole, assegnano le persone ai gruppi, nominano il
+  rappresentante di ogni gruppo, correggono i nomi scritti male,
+  silenziano, eliminano account di studenti e professoressa (mai un
+  altro rappresentante, mai l'amministratore) e scrivono le
+  comunicazioni. Nessuno può vedere le password degli altri.
+- Le nuove registrazioni restano in attesa e vengono approvate dai
+  rappresentanti di classe, professoressa compresa.
+- In **Home** c'è la sezione **Comunicazioni**: messaggi dei
+  rappresentanti che vedono solo gli studenti. La professoressa non
+  la vede e non può leggerla. I rappresentanti possono pubblicare,
+  modificare ed eliminare le comunicazioni (massimo 500 caratteri);
+  una nuova comunicazione notifica gli studenti.
 - Navigazione breve per gli studenti: Home, Persone, Classifica, Altro.
   In Altro stanno Regole, Gruppi, Cronologia, Notifiche e
   Domande e richieste; i rappresentanti hanno anche Gestione. Il profilo si apre toccando la propria foto
   in alto a destra.
 - Il professore / la professoressa vede Classifica, Regole e, da Altro,
   Domande e richieste (più il proprio profilo toccando la foto in alto
-  a destra): non può modificare punti, regole o gruppi.
+  a destra): non vede le Comunicazioni e non può modificare punti,
+  regole o gruppi.
 - Regolamento con regole positive e negative, da -15 a +15 punti.
-  Le regole le creano solo i rappresentanti e compaiono subito per tutti.
+  I rappresentanti creano, modificano (titolo e punti) ed eliminano le
+  regole; compaiono subito per tutti. Modificare una regola vale per
+  le azioni future: le azioni già approvate conservano i punti che
+  avevano quando sono state approvate.
 - Qualsiasi studente può aggiungere un'azione a un compagno o a se stesso
   dalla lista Persone, con il tasto **+ Azione** a fianco del nome, scegliendo
   la regola da una lista divisa in positive e negative. I punti vengono
@@ -41,14 +53,18 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   cronologia come doppioni, senza punti), approvarle tutte se è successo
   più volte, o rifiutarle. Poi l'azione entra nella cronologia e aggiorna
   punti della persona e del gruppo per tutti, in tempo reale, con notifica
-  e suono.
+  e suono. Un'azione messa per sbaglio si può togliere: i rappresentanti
+  da **Gestione** (in attesa) o da **Cronologia** (già approvata, i punti
+  si tolgono subito da classifica e gruppi), sempre con conferma; uno
+  studente può togliere solo le proprie segnalazioni ancora in attesa,
+  da **Cronologia > Le tue segnalazioni in attesa**.
 - I rappresentanti possono silenziare chi spamma o segnala cose non vere:
   un utente silenziato non può aggiungere azioni. Possono anche eliminare
-  account studente finti o sbagliati da Gestione (non altri rappresentanti,
-  non il professore, mai l'amministratore); Simone può eliminare chiunque
-  tranne se stesso. L'eliminazione rimuove profilo, punti, azioni,
-  notifiche, richieste e appartenenza ai gruppi, e il nome torna libero: se era
-  impersonato, il vero studente può registrarsi di nuovo.
+  account finti o sbagliati di studenti e professoressa da Gestione
+  (non altri rappresentanti, mai l'amministratore); Simone può eliminare
+  chiunque tranne se stesso. L'eliminazione rimuove profilo, punti, azioni,
+  notifiche, richieste, comunicazioni e appartenenza ai gruppi, e il nome
+  torna libero: se era impersonato, il vero studente può registrarsi di nuovo.
 - In **Altro > Domande e richieste** ogni utente approvato può inviare
   una domanda, una richiesta o segnalare un problema con l'app.
   Le richieste arrivano ai rappresentanti di classe: Simone è il centro
@@ -162,10 +178,17 @@ vanno prima salvate come JPG o PNG).
 3. Premi **Pubblica**.
 
 Queste regole fanno rispettare i ruoli anche fuori dall'app:
-solo i rappresentanti creano regole, approvano azioni e leggono o
-rispondono a Domande e richieste; ogni utente vede solo le proprie
-richieste. Solo Simone approva il professore, nomina i rappresentanti
-e gestisce i gruppi, e nessuno può leggere le password altrui.
+i rappresentanti hanno gli stessi poteri dell'amministratore tranne
+nominare altri rappresentanti (solo Simone); approvano studenti e
+professoressa, gestiscono gruppi, regole e comunicazioni (lette solo
+dagli studenti), tolgono azioni sbagliate e rispondono a Domande e
+richieste. Uno studente toglie solo le proprie segnalazioni in attesa,
+la professoressa non toglie azioni e non legge le comunicazioni, e
+nessuno può leggere le password altrui.
+
+**Importante per gli aggiornamenti:** quando cambia `firestore.rules`
+va ripubblicato in Firebase Console, altrimenti le nuove funzioni
+vengono rifiutate dal database.
 
 ### 4. Metti l'app su GitHub Pages
 
@@ -192,10 +215,11 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
    Ognuno si registra e tu (o i rappresentanti) approvi gli account
    da **Altro** > **Gestione**.
 3. Crea i gruppi dalla sezione **Gruppi**, assegna le persone
-   e nomina il rappresentante di ogni gruppo.
+   e nomina il rappresentante di ogni gruppo. Possono farlo anche
+   gli altri rappresentanti di classe.
 4. Le prime quattro regole di esempio vengono create da sole quando
-   un rappresentante entra e non ci sono ancora regole. Puoi aggiungerne
-   altre da **Altro** > **Regole** ed eliminarle da amministratore.
+   un rappresentante entra e non ci sono ancora regole. I rappresentanti
+   possono aggiungerne, modificarle ed eliminarle da **Altro** > **Regole**.
 
 ## Limiti onesti (da sapere)
 
@@ -248,3 +272,10 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
 - `README.md` — questo file
 
 Foto profilo: scelta da PC/telefono con salvataggio automatico, retry e verifica; se il salvataggio fallisce resta il pulsante "Riprova a salvare la foto" senza riselezionare il file.
+
+Aggiornamento v16: rappresentanti con gli stessi poteri dell'amministratore
+(tranne nominare rappresentanti), Comunicazioni in Home solo per gli
+studenti, form che non si chiudono da soli mentre si scrive, modifica
+delle regole esistenti e rimozione delle azioni messe per sbaglio.
+Da pubblicare: `index.html`, `style.css`, `app.js`, `README.md` sul sito
+e `firestore.rules` in Firebase Console.
