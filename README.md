@@ -58,16 +58,34 @@ GitHub Pages e Firebase hanno piani gratuiti più che sufficienti per una classe
   possono rispondere, segnarle lette, chiuderle, riaprirle o eliminare
   lo spam con conferma. Una nuova richiesta notifica i rappresentanti e
   una risposta notifica chi l'ha inviata.
-- Al primo ingresso con account approvato compare un breve tutorial
-  (5 schermate per studenti e rappresentanti, 4 per il professore) con
-  esempi animati di punti, + Azione, approvazioni, classifica e sezioni
-  in Altro. Si può saltare, si vede una sola volta per account su quel
-  dispositivo e si può rivedere da **Altro > Rivedi il tutorial**.
+- Al primo ingresso con account approvato, studenti e rappresentanti
+  vedono un breve tutorial (5 schermate) con esempi animati di punti,
+  + Azione, approvazioni, classifica e sezioni in Altro. Si può saltare,
+  si vede una sola volta per account su quel dispositivo e si può
+  rivedere da **Altro > Rivedi il tutorial**. Il professore o la
+  professoressa non ha il tutorial.
 - Le azioni importanti (uscire, rifiutare, silenziare, nominare o togliere
   un rappresentante, eliminare) chiedono sempre conferma.
 - Ogni sezione ha un colore proprio e la voce attiva in basso è evidente,
   così si capisce subito dove si è. Animazioni morbide, suoni sobri,
   niente emoji.
+
+## Installarla su iPhone e iPad (gratis)
+
+Su iPhone e iPad l'app si installa come app Web dalla schermata Home,
+senza App Store e senza costi Apple Developer. È la stessa app online:
+stesso account, stessi punti e stessi aggiornamenti.
+
+1. Apri il link dell'app in **Safari**.
+2. Tocca **Condividi**.
+3. Scegli **Aggiungi alla schermata Home**.
+4. Tocca **Aggiungi**: l'icona **Classe 1B** compare tra le app.
+
+Dentro l'app, da iPhone/iPad Safari non ancora installata, in **Altro**
+compare anche la voce **Installa su iPhone** con questi passi. Se l'app
+è già aperta dalla schermata Home, la voce non compare. Serve internet
+per account e punti in tempo reale: il service worker mette in cache solo
+icone, sfondo e manifest, mentre codice e dati Firebase restano live.
 
 ## Due modalità
 
@@ -151,7 +169,8 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
    Può essere pubblico: nel codice non ci sono segreti.
 2. Carica tutti i file di questa cartella nel repository:
    `index.html`, `style.css`, `app.js`, `config.js`,
-   `sfondo-1b.jpg`, `firestore.rules`, `README.md`.
+   `sfondo-1b.jpg`, `manifest.webmanifest`, `sw.js`, `icon-192.png`,
+   `icon-512.png`, `apple-touch-icon.png`, `firestore.rules`, `README.md`.
    (Da telefono o computer: **Add file** > **Upload files**.)
 3. Nel repository vai in **Settings** > **Pages**,
    in **Source** scegli **Deploy from a branch**,
@@ -218,5 +237,8 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
 - `app.js` — tutta la logica (demo locale e Firebase online)
 - `config.js` — qui vanno incollati i valori di Firebase
 - `firestore.rules` — regole di sicurezza da pubblicare su Firebase
+- `manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`,
+  `apple-touch-icon.png` — installazione gratuita su iPhone/iPad e
+  altri dispositivi come app Web dalla schermata Home
 - `sfondo-1b.jpg` — immagine di sfondo della classe
 - `README.md` — questo file

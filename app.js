@@ -142,13 +142,27 @@ function approvedSameDayAction(action, actions) {
   candidates.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
   return candidates[0] || null;
 }
+const PENDING_REPORT_MESSAGE = "Hai già segnalato questa azione: è in attesa di approvazione.";
+function hasPendingIdenticalReport(actions, reporterId, targetId, ruleId) {
+  return (actions || []).some((a) => a.status === "pending" &&
+    a.reporterId === reporterId && a.targetId === targetId && a.ruleId === ruleId);
+}
+function dedupeActionsById(actions) {
+  const seen = new Set();
+  return (actions || []).filter((a) => {
+    if (!a || !a.id) return true;
+    if (seen.has(a.id)) return false;
+    seen.add(a.id);
+    return true;
+  });
+}
 function validateRulePoints(points) {
   return Number.isInteger(points) && points !== 0 && points >= -15 && points <= 15;
 }
 function computePoints(users, actions) {
   const map = {};
   (users || []).forEach((u) => { map[u.id] = 0; });
-  (actions || []).forEach((a) => {
+  dedupeActionsById(actions).forEach((a) => {
     if (a.status === "approved" && map[a.targetId] !== undefined) map[a.targetId] += a.points;
   });
   return map;
@@ -543,6 +557,9 @@ class LocalStore {
     const rule = this.data.rules.find((r) => r.id === ruleId);
     if (!target || target.status !== "approved" || target.role !== "student") throw new Error("Scegli un compagno valido.");
     if (!rule) throw new Error("Scegli una regola dal regolamento.");
+    if (hasPendingIdenticalReport(this.data.actions, me.id, target.id, rule.id)) {
+      throw new Error(PENDING_REPORT_MESSAGE);
+    }
     const action = {
       id: uid(), reporterId: me.id, reporterName: fullName(me),
       targetId: target.id, targetName: fullName(target),
@@ -1231,15 +1248,35 @@ class FirebaseStore {
     const rule = this.collections.rules.find((r) => r.id === ruleId);
     if (!target || target.status !== "approved" || target.role !== "student") throw new Error("Scegli un compagno valido.");
     if (!rule) throw new Error("Scegli una regola dal regolamento.");
+    const reportKey = me.id + "|" + target.id + "|" + rule.id;
+    if (!this.reportingActionKeys) this.reportingActionKeys = new Set();
+    if (this.reportingActionKeys.has(reportKey) ||
+        hasPendingIdenticalReport(this.collections.actions, me.id, target.id, rule.id)) {
+      throw new Error(PENDING_REPORT_MESSAGE);
+    }
+    this.reportingActionKeys.add(reportKey);
     let ref;
-    try { ref = await this.db.collection("actions").add({
+    try {
+      // Lettura fresca delle proprie segnalazioni: blocca anche se
+      // l'istantanea in memoria non è ancora aggiornata.
+      const mine = await this.db.collection("actions")
+        .where("reporterId", "==", me.id).get();
+      const fresh = mine.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+      if (hasPendingIdenticalReport(fresh, me.id, target.id, rule.id)) {
+        throw new Error(PENDING_REPORT_MESSAGE);
+      }
+      ref = await this.db.collection("actions").add({
       reporterId: me.id, reporterName: fullName(me),
       targetId: target.id, targetName: fullName(target),
       ruleId: rule.id, ruleTitle: rule.title, points: rule.points,
       note: String(note || "").trim().slice(0, 240),
       status: "pending", createdAt: Date.now(), decidedBy: null, decidedByName: "", decidedAt: null
-    }); } catch (e) {
+    });
+    } catch (e) {
+      if (e && e.message === PENDING_REPORT_MESSAGE) throw e;
       throw operationError(e, "Azione non inviata: il database ha rifiutato la scrittura. Controlla di essere uno studente approvato e non silenziato, poi riprova.");
+    } finally {
+      this.reportingActionKeys.delete(reportKey);
     }
     await this.notifySafe("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
       ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
@@ -1481,6 +1518,7 @@ const ICONS = {
   richieste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>',
   profilo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-5.5 7.5-5.5s6.7 1.7 7.5 5.5"/></svg>',
   tutorial: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg>',
+  installa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M12 7v7M8.8 11.2 12 14.4l3.2-3.2M10.8 18.2h2.4"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
 
@@ -1717,7 +1755,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=11" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=13" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1804,7 +1842,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=11" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=13" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -1944,6 +1982,65 @@ function aggiungiAzioneView() {
     "</form></section>";
   return html;
 }
+
+function isIOSDevice(nav) {
+  const n = nav || (typeof navigator !== "undefined" ? navigator : {});
+  const ua = String(n.userAgent || "");
+  return /iPhone|iPad|iPod/i.test(ua) ||
+    (n.platform === "MacIntel" && Number(n.maxTouchPoints || 0) > 1);
+}
+function isIOSSafari(nav) {
+  const n = nav || (typeof navigator !== "undefined" ? navigator : {});
+  const ua = String(n.userAgent || "");
+  return isIOSDevice(n) && /Safari/i.test(ua) &&
+    !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua);
+}
+function isStandaloneDisplay(win, nav) {
+  const w = win || (typeof window !== "undefined" ? window : {});
+  const n = nav || (typeof navigator !== "undefined" ? navigator : {});
+  try {
+    return !!(n.standalone ||
+      (w.matchMedia && w.matchMedia("(display-mode: standalone)").matches));
+  } catch (e) { return !!n.standalone; }
+}
+function shouldShowIOSInstall(win, nav) {
+  return isIOSSafari(nav) && !isStandaloneDisplay(win, nav);
+}
+function iosInstallRow() {
+  if (!shouldShowIOSInstall()) return "";
+  return '<button type="button" class="menu-row" data-action="install-ios">' +
+    '<span class="m-icon c-installa">' + ICONS.installa + "</span>" +
+    '<span class="m-main"><span class="m-title">Installa su iPhone</span>' +
+    '<span class="m-desc">Metti Classe 1B nella schermata Home, gratis da Safari.</span></span>' +
+    '<span class="chev" aria-hidden="true">›</span></button>';
+}
+function iosInstallDialog() {
+  const root = document.getElementById("modal-root");
+  if (!root) return;
+  root.innerHTML = '<div class="modal-overlay"><div class="modal-card" role="dialog" aria-modal="true" aria-label="Installa su iPhone">' +
+    "<h2>Installa su iPhone</h2>" +
+    "<p>È la stessa app, con lo stesso account e gli stessi punti. Non serve pagare nulla.</p>" +
+    '<ol class="install-steps">' +
+    "<li>Apri questa pagina in <strong>Safari</strong>.</li>" +
+    "<li>Tocca <strong>Condividi</strong> in basso.</li>" +
+    "<li>Scegli <strong>Aggiungi alla schermata Home</strong>.</li>" +
+    "<li>Tocca <strong>Aggiungi</strong>: troverai Classe 1B tra le app.</li>" +
+    "</ol>" +
+    '<div class="modal-actions"><button type="button" data-modal="close">Ho capito</button></div>' +
+    "</div></div>";
+  const overlay = root.firstElementChild;
+  const done = () => {
+    document.removeEventListener("keydown", onKey);
+    root.innerHTML = "";
+  };
+  const onKey = (e) => { if (e.key === "Escape") done(); };
+  document.addEventListener("keydown", onKey);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay || e.target.closest('[data-modal="close"]')) done();
+  });
+  const close = overlay.querySelector('[data-modal="close"]');
+  if (close) close.focus();
+}
 function altroView() {
   const pending = pendingCounts();
   const row = (view, title, desc, badge) =>
@@ -1964,6 +2061,7 @@ function altroView() {
     html += '<div class="menu-list">' +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti") +
+      iosInstallRow() +
       "</div>";
   } else {
     html += '<div class="menu-list">' +
@@ -1979,6 +2077,7 @@ function altroView() {
             (pending.registrations + pending.actions) || "")
         : "") +
       tutorialRow +
+      iosInstallRow() +
       "</div>";
   }
   html += '<p class="credit">Ideata e creata da Simone Rusticali</p>';
@@ -2123,7 +2222,7 @@ function pendingActionsCard() {
 }
 function cronologiaView() {
   const students = approvedStudents();
-  let list = S.actions.filter((a) => a.status === "approved" || a.status === "duplicate");
+  let list = dedupeActionsById(S.actions).filter((a) => a.status === "approved" || a.status === "duplicate");
   if (historyFilter) list = list.filter((a) => a.targetId === historyFilter);
   list = list.sort((a, b) => (b.decidedAt || b.createdAt) - (a.decidedAt || a.createdAt));
   return screenHead("cronologia", "Cronologia", "Le azioni approvate, i punti assegnati o tolti e i doppioni senza punti.") +
@@ -2827,6 +2926,7 @@ function checkNewNotifications() {
 }
 
 /* ---------------- Eventi ---------------- */
+const busyClickKeys = new Set();
 async function run(action, successText) {
   try {
     const result = await action();
@@ -2846,6 +2946,13 @@ function bindEvents() {
     if (!btn) return;
     const action = btn.dataset.action;
     const id = btn.dataset.id;
+    const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound"];
+    const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
+    if (!instantActions.includes(action)) {
+      if (busyClickKeys.has(busyKey) || btn.disabled) return;
+      busyClickKeys.add(busyKey);
+      btn.disabled = true;
+    }
     try {
       if (action === "nav") {
         currentView = btn.dataset.view;
@@ -2860,6 +2967,9 @@ function bindEvents() {
       }
       else if (action === "open-tutorial") {
         openTutorial(true);
+      }
+      else if (action === "install-ios") {
+        iosInstallDialog();
       }
       else if (action === "seed-rules") {
         seedingRulesFor = "";
@@ -3045,6 +3155,10 @@ function bindEvents() {
         }
       }
     } catch (e) { /* messaggio già mostrato */ }
+    finally {
+      busyClickKeys.delete(busyKey);
+      if (btn.isConnected) btn.disabled = false;
+    }
   });
 
   document.addEventListener("input", (event) => {
@@ -3073,6 +3187,10 @@ function bindEvents() {
     const form = event.target.closest("[data-form]");
     if (!form) return;
     event.preventDefault();
+    if (form.dataset.submitting === "1") return;
+    form.dataset.submitting = "1";
+    const submitButtons = Array.from(form.querySelectorAll('button[type="submit"], input[type="submit"]'));
+    submitButtons.forEach((b) => { b.disabled = true; });
     Sound.ensure();
     const data = new FormData(form);
     const kind = form.dataset.form;
@@ -3144,12 +3262,25 @@ function bindEvents() {
         showToast("Attenzione", friendlyError(e));
       }
       Sound.error();
+    } finally {
+      delete form.dataset.submitting;
+      submitButtons.forEach((b) => { if (b.isConnected) b.disabled = false; });
     }
   });
 }
 
 /* ---------------- Avvio ---------------- */
+function registerServiceWorker() {
+  try {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    if (window.location.protocol !== "https:") return;
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+    });
+  } catch (e) {}
+}
 function initApp() {
+  registerServiceWorker();
   try { Sound.enabled = localStorage.getItem(SOUND_KEY) !== "0"; } catch (e) {}
   const config = (typeof window !== "undefined" && window.APP_CONFIG && window.APP_CONFIG.firebaseConfig) || {};
   const configReady = !!(config.apiKey && config.projectId);
@@ -3189,12 +3320,14 @@ if (typeof module !== "undefined" && module.exports) {
     isRepUser, canDeleteAccount, canSilenceUser, friendlyError, registrationError,
     notificationRelevant, operationError, showToast, hideToast,
     localDayKey, sameLocalDay, fmtTime, canDecideAction, duplicateActionKey,
-    groupPendingActions, approvedSameDayAction,
+    groupPendingActions, approvedSameDayAction, hasPendingIdenticalReport,
+    dedupeActionsById, PENDING_REPORT_MESSAGE,
     REQUEST_TYPES, REQUEST_STATUSES, REQUEST_TEXT_MAX,
     cleanRequestText, validateRequestInput, sortRequests,
     visibleRequestsFor, pendingRequestCount,
     tutorialKey, tutorialSeenFor, markTutorialSeenFor, tutorialSlidesFor,
     openTutorial, closeTutorial, syncTutorialWithState,
+    isIOSDevice, isIOSSafari, isStandaloneDisplay, shouldShowIOSInstall,
     LocalStore, FirebaseStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }
