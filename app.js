@@ -470,6 +470,10 @@ class LocalStore {
     me.photo = photo || "";
     this.save(); this.emit();
   }
+  async verifyPhoto(photo) {
+    const me = this.me();
+    return !!me && (me.photo || "") === (photo || "");
+  }
   async changePassword(currentPassword, newPassword) {
     const me = this.requireMe();
     if (!newPassword || newPassword.length < 6) throw new Error("La nuova password deve avere almeno 6 caratteri.");
@@ -1147,6 +1151,14 @@ class FirebaseStore {
     if (photo && photo.length >= 90000) throw new Error("Questa foto è troppo pesante. Scegline una più piccola.");
     await this.db.collection("users").doc(me.id).update({ photo: photo || "" });
   }
+  async verifyPhoto(photo) {
+    const me = this.requireMe();
+    const ref = this.db.collection("users").doc(me.id);
+    let snap;
+    try { snap = await ref.get({ source: "server" }); }
+    catch (e) { snap = await ref.get(); }
+    return snap.exists && (snap.data().photo || "") === (photo || "");
+  }
   async changePassword(currentPassword, newPassword) {
     const me = this.requireMe();
     if (!newPassword || newPassword.length < 6) throw new Error("La nuova password deve avere almeno 6 caratteri.");
@@ -1530,7 +1542,15 @@ let authTab = "login";
 let authError = "";
 let authNotice = "";
 let pendingPhoto = "";
+let pendingPhotoPromise = null;
+let pendingPhotoStatus = "";
 let profilePhotoDraft = null;
+let profilePhotoSaveFailed = false;
+let profilePhotoStatus = "";
+let photoProcessing = false;
+let photoPickerOpen = false;
+let photoRenderQueued = false;
+let photoSelectionToken = 0;
 let historyFilter = "";
 let peopleFilter = "";
 let actionTargetId = "";
@@ -1653,8 +1673,17 @@ function maybeSeedDefaultRules() {
     showToast("Regole", "Non sono riuscito a creare le regole di esempio. Puoi crearle da Altro, poi Regole, con il pulsante Crea le 4 regole di esempio.");
   });
 }
-function render() {
+function render(force) {
   if (!S) return;
+  // Snapshot/presenza frequenti ricreano tutto il DOM: se la cartella foto
+  // e' aperta o la foto si sta elaborando/salvando, l'input file verrebbe
+  // staccato e l'evento change si perderebbe (foto messa a volte si',
+  // a volte no). In quel caso rimanda il render a fine operazione.
+  if (!force && (photoPickerOpen || photoProcessing)) { photoRenderQueued = true; return; }
+  photoRenderQueued = false;
+  if (profilePhotoDraft !== null && S.me && (S.me.photo || "") === profilePhotoDraft && !profilePhotoSaveFailed) {
+    profilePhotoDraft = null;
+  }
   const formState = captureFormState();
   renderHeader();
   const app = document.getElementById("app");
@@ -1712,6 +1741,7 @@ function render() {
   lastRenderedView = viewKey;
   app.innerHTML = '<div class="' + (changed ? "page-enter" : "") + '">' + html + "</div>";
   if (viewKey === "accesso") bindAuthPhoto();
+  bindProfilePhoto();
   restoreFormState(formState);
   if (currentView === "notifiche" && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
@@ -1755,7 +1785,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=13" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=15" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -1795,7 +1825,11 @@ function registerForm() {
     '<label for="reg-photo">Foto profilo <span class="muted">(facoltativa)</span></label>' +
     '<div class="photo-row"><span id="reg-photo-preview">' +
     avatarHtml({ firstName: "?", lastName: "", photo: pendingPhoto }, "large", false) + "</span>" +
-    '<input id="reg-photo" type="file" accept="image/*"></div>' +
+    '<input id="reg-photo" type="file" accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.heic,.heif"' +
+    (photoProcessing ? " disabled" : "") + '></div>' +
+    '<p class="help" id="reg-photo-status">' + esc(pendingPhotoStatus || (pendingPhoto
+      ? "Foto scelta: la vedrai nel tuo profilo appena l'account viene approvato."
+      : "Puoi scegliere una foto dal computer o dal telefono: JPG, PNG o WebP vanno benissimo.")) + "</p>" +
     '<label for="reg-password">Password</label>' +
     '<input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="6">' +
     '<p class="help">Almeno 6 caratteri. Scegline una che ricordi: non c\'è il recupero via email.</p>' +
@@ -1842,7 +1876,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=13" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=15" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2489,10 +2523,17 @@ function profiloView() {
     '<div class="row-sub wrap-sub">' + (me.role === "teacher"
       ? "Vedi classifica, regole e Domande e richieste."
       : (points[me.id] || 0) + " punti" + (g ? " · " + esc(g.name) : " · senza gruppo")) + "</div></div></div>" +
-    '<form data-form="profile-photo"><label for="profile-photo-input">Cambia foto profilo</label>' +
-    '<input id="profile-photo-input" type="file" accept="image/*">' +
-    '<div class="actions-row"><button type="submit">Salva foto</button>' +
-    '<button type="button" class="secondary" data-action="remove-photo">Togli foto</button></div></form></section>' +
+    '<div><label for="profile-photo-input">Cambia foto profilo</label>' +
+    '<input id="profile-photo-input" type="file" accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.heic,.heif"' +
+    (photoProcessing ? " disabled" : "") + '>' +
+    '<p class="help">' + esc(profilePhotoStatus || (photoProcessing
+      ? "Sto preparando e salvando la foto..."
+      : "Appena scegli la foto dal computer o dal telefono, viene salvata da sola.")) + "</p>" +
+    (profilePhotoSaveFailed && profilePhotoDraft
+      ? '<div class="actions-row"><button type="button" data-action="retry-photo-save">Riprova a salvare la foto</button></div>'
+      : "") +
+    (photo ? '<div class="actions-row"><button type="button" class="secondary" data-action="remove-photo">Togli foto</button></div>' : "") +
+    "</div></section>" +
     '<section class="card"><h2>Cambia password</h2>' +
     '<form data-form="change-password">' +
     '<label for="current-password" style="margin-top:0">Password attuale</label>' +
@@ -2829,41 +2870,252 @@ function renameDialog(user) {
 
 
 /* ---------------- Foto profilo: ridimensiona e comprimi ---------------- */
-function processPhotoFile(file) {
+const PHOTO_MAX_CHARS = 80000;
+const PHOTO_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif"];
+function photoFileExtension(file) {
+  const name = String((file && file.name) || "").toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.slice(dot + 1) : "";
+}
+function isHeicPhoto(file) {
+  const type = String((file && file.type) || "").toLowerCase();
+  const ext = photoFileExtension(file);
+  return type === "image/heic" || type === "image/heif" || ext === "heic" || ext === "heif";
+}
+function looksLikePhotoFile(file) {
+  if (!file) return false;
+  const type = String(file.type || "").toLowerCase();
+  if (type.startsWith("image/")) return true;
+  // Da PC alcuni browser danno type vuoto: in quel caso decide l'estensione.
+  return PHOTO_EXTENSIONS.includes(photoFileExtension(file));
+}
+function loadPhotoImageFromSrc(src, revoke) {
   return new Promise((resolve, reject) => {
-    if (!file) { resolve(""); return; }
-    if (!file.type.startsWith("image/")) { reject(new Error("Scegli un file immagine.")); return; }
-    const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      URL.revokeObjectURL(url);
-      const canvas = document.createElement("canvas");
-      const ctx = canvas.getContext("2d");
-      let result = "";
-      for (const [size, quality] of [[256, 0.72], [192, 0.62], [160, 0.52], [128, 0.45]]) {
-        const scale = Math.min(1, size / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        result = canvas.toDataURL("image/jpeg", quality);
-        if (result.length < 80000) break;
-      }
-      resolve(result);
+      if (revoke) { try { URL.revokeObjectURL(src); } catch (e) {} }
+      if ((img.naturalWidth || img.width) && (img.naturalHeight || img.height)) resolve(img);
+      else reject(new Error("decode"));
     };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Non riesco a leggere questa immagine.")); };
-    img.src = url;
+    img.onerror = () => {
+      if (revoke) { try { URL.revokeObjectURL(src); } catch (e) {} }
+      reject(new Error("decode"));
+    };
+    img.src = src;
+  });
+}
+function loadPhotoImageObjectUrl(file) {
+  return loadPhotoImageFromSrc(URL.createObjectURL(file), true);
+}
+function loadPhotoImageDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => loadPhotoImageFromSrc(String(reader.result || ""), false).then(resolve, reject);
+    reader.onerror = () => reject(new Error("decode"));
+    reader.readAsDataURL(file);
+  });
+}
+// Ogni metodo in cascata: se uno fallisce (opzioni createImageBitmap non
+// supportate, objectURL non decodificato, ecc.) si prova il successivo e
+// solo alla fine si dichiara errore.
+function photoDecodeAttempts(file) {
+  const attempts = [];
+  if (typeof createImageBitmap === "function") {
+    attempts.push(() => createImageBitmap(file, { imageOrientation: "from-image" }));
+    attempts.push(() => createImageBitmap(file));
+  }
+  attempts.push(() => loadPhotoImageObjectUrl(file));
+  attempts.push(() => loadPhotoImageDataUrl(file));
+  return attempts;
+}
+function isValidPhotoDataUrl(result) {
+  return typeof result === "string" &&
+    result.startsWith("data:image/jpeg;base64,") &&
+    result.length > 100 && result.length < PHOTO_MAX_CHARS;
+}
+function encodePhotoCanvas(source, width, height) {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas");
+  const attempts = [
+    [384, 0.78], [320, 0.72], [256, 0.68], [224, 0.62], [192, 0.58],
+    [160, 0.52], [128, 0.46], [112, 0.42], [96, 0.38], [80, 0.34],
+    [64, 0.3], [56, 0.28], [48, 0.26]
+  ];
+  for (const [size, quality] of attempts) {
+    try {
+      const scale = Math.min(1, size / Math.max(width, height));
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      const result = canvas.toDataURL("image/jpeg", quality);
+      // toDataURL puo' dare "data:," vuoto o enorme: valido solo se e'
+      // un JPEG vero sotto il limite, altrimenti si riprova piu' piccolo.
+      if (isValidPhotoDataUrl(result)) return result;
+    } catch (e) { /* prova dimensione successiva */ }
+  }
+  return "";
+}
+async function processPhotoFile(file) {
+  if (!file) return "";
+  if (!looksLikePhotoFile(file)) {
+    throw new Error("Scegli un file immagine: JPG, PNG o WebP vanno benissimo.");
+  }
+  for (const attempt of photoDecodeAttempts(file)) {
+    let source = null;
+    try {
+      source = await attempt();
+      const width = source.width || source.naturalWidth || 0;
+      const height = source.height || source.naturalHeight || 0;
+      if (!width || !height) continue;
+      const result = encodePhotoCanvas(source, width, height);
+      if (isValidPhotoDataUrl(result)) return result;
+    } catch (e) { /* metodo successivo */ }
+    finally {
+      if (source && typeof source.close === "function") { try { source.close(); } catch (e) {} }
+    }
+  }
+  if (isHeicPhoto(file)) {
+    throw new Error("Questa foto è in formato HEIC e il browser non la legge: salvala come JPG o PNG e riprova.");
+  }
+  throw new Error("Non riesco a leggere questa immagine. Prova a salvarla come JPG o PNG e riprova.");
+}
+function photoWait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+// Salvataggio con retry automatico e verifica: successo solo se la foto
+// letta indietro corrisponde a quella scelta.
+async function savePhotoWithRetry(photo, updateFn, verifyFn, delayFn) {
+  const wait = delayFn || photoWait;
+  let lastError = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await updateFn(photo);
+      if (!verifyFn || await verifyFn(photo)) return true;
+      lastError = new Error("La foto non risulta salvata. Riprovo...");
+    } catch (e) { lastError = e; }
+    if (attempt < 3) await wait(attempt === 1 ? 400 : 900);
+  }
+  throw lastError || new Error("Foto non salvata.");
+}
+function flushQueuedPhotoRender() {
+  if (photoRenderQueued && !photoPickerOpen && !photoProcessing) render();
+}
+function markPhotoPicker(input) {
+  input.addEventListener("click", () => { photoPickerOpen = true; });
+  input.addEventListener("cancel", () => {
+    photoPickerOpen = false;
+    flushQueuedPhotoRender();
   });
 }
 function bindAuthPhoto() {
   const input = document.getElementById("reg-photo");
-  if (!input) return;
-  input.addEventListener("change", async () => {
+  if (!input || input.dataset.photoBound === "1") return;
+  input.dataset.photoBound = "1";
+  markPhotoPicker(input);
+  input.addEventListener("change", (event) => {
+    event.stopPropagation();
+    const file = input.files && input.files[0];
+    try { input.value = ""; } catch (e) {}
+    photoPickerOpen = false;
+    if (!file || photoProcessing) { flushQueuedPhotoRender(); return; }
+    const token = ++photoSelectionToken;
+    photoProcessing = true;
+    pendingPhotoStatus = "Sto preparando la foto...";
+    const statusEl = document.getElementById("reg-photo-status");
+    if (statusEl) statusEl.textContent = pendingPhotoStatus;
+    input.disabled = true;
+    pendingPhotoPromise = (async () => {
+      try {
+        const result = await processPhotoFile(file);
+        if (token !== photoSelectionToken) return pendingPhoto;
+        pendingPhoto = result;
+        pendingPhotoStatus = "Foto scelta: la vedrai nel tuo profilo appena l'account viene approvato.";
+        const preview = document.getElementById("reg-photo-preview");
+        if (preview) preview.innerHTML = avatarHtml({ firstName: "?", lastName: "", photo: pendingPhoto }, "large", false);
+        const status = document.getElementById("reg-photo-status");
+        if (status) status.textContent = pendingPhotoStatus;
+        showToast("Foto pronta", "La foto è stata scelta e resta salvata per la registrazione.");
+        Sound.success();
+        return pendingPhoto;
+      } catch (e) {
+        if (token === photoSelectionToken) {
+          // Non perdere una foto valida gia' scelta se la nuova fallisce.
+          pendingPhotoStatus = pendingPhoto
+            ? "Questa foto non va, ma resta quella scelta prima."
+            : "Foto non valida: scegline un'altra in JPG o PNG.";
+          const status = document.getElementById("reg-photo-status");
+          if (status) status.textContent = pendingPhotoStatus;
+          showToast("Foto non valida", e.message);
+          Sound.error();
+        }
+        throw e;
+      } finally {
+        if (token === photoSelectionToken) {
+          photoProcessing = false;
+          pendingPhotoPromise = null;
+        }
+        const current = document.getElementById("reg-photo");
+        if (current) current.disabled = false;
+        flushQueuedPhotoRender();
+      }
+    })();
+    // L'errore e' gia' mostrato: evita unhandled rejection se nessuno aspetta.
+    pendingPhotoPromise.catch(() => {});
+  });
+}
+async function saveProfilePhotoDraft() {
+  const photo = profilePhotoDraft;
+  if (photo === null) return;
+  profilePhotoStatus = "Sto salvando la foto...";
+  await savePhotoWithRetry(photo,
+    (value) => store.updatePhoto(value),
+    store.verifyPhoto ? (value) => store.verifyPhoto(value) : null);
+  profilePhotoSaveFailed = false;
+  profilePhotoStatus = "Foto profilo salvata.";
+  // draft resta finche' lo snapshot non conferma la stessa foto (render lo pulisce)
+}
+function bindProfilePhoto() {
+  const input = document.getElementById("profile-photo-input");
+  if (!input || input.dataset.photoBound === "1") return;
+  input.dataset.photoBound = "1";
+  markPhotoPicker(input);
+  input.addEventListener("change", async (event) => {
+    event.stopPropagation();
+    const file = input.files && input.files[0];
+    try { input.value = ""; } catch (e) {}
+    photoPickerOpen = false;
+    if (!file || photoProcessing) { flushQueuedPhotoRender(); return; }
+    const token = ++photoSelectionToken;
+    photoProcessing = true;
+    profilePhotoSaveFailed = false;
+    profilePhotoStatus = "Sto preparando e salvando la foto...";
+    input.disabled = true;
     try {
-      pendingPhoto = await processPhotoFile(input.files[0]);
-      const preview = document.getElementById("reg-photo-preview");
-      if (preview) preview.innerHTML = avatarHtml({ firstName: "?", lastName: "", photo: pendingPhoto }, "large", false);
+      const result = await processPhotoFile(file);
+      if (token !== photoSelectionToken) return;
+      profilePhotoDraft = result;
+      render(true);
+      await saveProfilePhotoDraft();
+      if (token !== photoSelectionToken) return;
+      showToast("Fatto", "Foto profilo salvata.");
       Sound.success();
-    } catch (e) { showToast("Foto non valida", e.message); Sound.error(); }
+    } catch (e) {
+      if (token !== photoSelectionToken) return;
+      if (profilePhotoDraft) {
+        // Anteprima resta: si puo' riprovare a salvare senza riselezionare.
+        profilePhotoSaveFailed = true;
+        profilePhotoStatus = "La foto è pronta ma non si è salvata: premi Riprova a salvare la foto.";
+      } else {
+        profilePhotoStatus = "";
+      }
+      showToast("Foto non salvata", friendlyError(e));
+      Sound.error();
+    } finally {
+      if (token === photoSelectionToken) photoProcessing = false;
+      render(true);
+      flushQueuedPhotoRender();
+    }
   });
 }
 
@@ -3126,6 +3378,25 @@ function bindEvents() {
         });
         if (ok) await run(() => store.deleteGroup(id), "Gruppo eliminato.");
       }
+      else if (action === "retry-photo-save") {
+        if (!profilePhotoDraft || photoProcessing) return;
+        photoProcessing = true;
+        render(true);
+        try {
+          await saveProfilePhotoDraft();
+          showToast("Fatto", "Foto profilo salvata.");
+          Sound.success();
+        } catch (e) {
+          profilePhotoSaveFailed = true;
+          profilePhotoStatus = "La foto è pronta ma non si è salvata: premi Riprova a salvare la foto.";
+          showToast("Foto non salvata", friendlyError(e));
+          Sound.error();
+        } finally {
+          photoProcessing = false;
+          render(true);
+          flushQueuedPhotoRender();
+        }
+      }
       else if (action === "remove-photo") {
         const ok = await confirmDialog({
           title: "Togliere la foto?",
@@ -3134,8 +3405,11 @@ function bindEvents() {
         });
         if (!ok) return;
         profilePhotoDraft = "";
-        await run(() => store.updatePhoto(""), "Foto rimossa.");
-        profilePhotoDraft = null;
+        profilePhotoSaveFailed = false;
+        profilePhotoStatus = "";
+        await run(() => savePhotoWithRetry("",
+          (value) => store.updatePhoto(value),
+          store.verifyPhoto ? (value) => store.verifyPhoto(value) : null), "Foto rimossa.");
       }
       else if (action === "toggle-sound") {
         Sound.enabled = !Sound.enabled;
@@ -3174,13 +3448,6 @@ function bindEvents() {
       historyFilter = el.value;
       render();
     }
-    if (el.id === "profile-photo-input" && el.files && el.files[0]) {
-      try {
-        profilePhotoDraft = await processPhotoFile(el.files[0]);
-        render();
-        showToast("Foto pronta", "Premi Salva foto per confermare.");
-      } catch (e) { showToast("Foto non valida", e.message); Sound.error(); }
-    }
   });
 
   document.addEventListener("submit", async (event) => {
@@ -3206,11 +3473,19 @@ function bindEvents() {
       } else if (kind === "register") {
         authError = "";
         if (data.get("password") !== data.get("password2")) throw new Error("Le due password non sono uguali.");
+        if (pendingPhotoPromise) {
+          showToast("Foto", "Aspetta, sto preparando la foto...");
+          try { await pendingPhotoPromise; }
+          catch (e) {
+            if (!pendingPhoto) throw new Error("La foto scelta non va: scegline un'altra in JPG o PNG, oppure registrati senza foto.");
+          }
+        }
         await store.register({
           firstName: data.get("firstName"), lastName: data.get("lastName"),
           password: data.get("password"), role: data.get("role"), photo: pendingPhoto
         });
         pendingPhoto = "";
+        pendingPhotoStatus = "";
         currentView = "home";
         render();
         Sound.success();
@@ -3241,13 +3516,6 @@ function bindEvents() {
         await run(() => store.updateGroup(form.dataset.id, {
           name: data.get("name"), memberIds, leaderId: data.get("leaderId") || ""
         }), "Gruppo salvato.");
-      } else if (kind === "profile-photo") {
-        if (profilePhotoDraft === null) {
-          showToast("Foto", "Scegli prima una foto dal telefono o dal computer.");
-          return;
-        }
-        await run(() => store.updatePhoto(profilePhotoDraft), "Foto profilo salvata.");
-        profilePhotoDraft = null;
       } else if (kind === "change-password") {
         if (data.get("newPassword") !== data.get("newPassword2")) throw new Error("Le due nuove password non sono uguali.");
         await run(() => store.changePassword(data.get("currentPassword"), data.get("newPassword")),
@@ -3305,6 +3573,16 @@ function initApp() {
   setInterval(() => {
     if (S && S.me && S.me.status === "approved" && currentView === "persone") render();
   }, 30000);
+  window.addEventListener("focus", () => {
+    // Se la cartella foto viene chiusa senza scegliere, il change non
+    // arriva: dopo un attimo sblocca i render rimandati.
+    setTimeout(() => {
+      if (photoPickerOpen && !photoProcessing) {
+        photoPickerOpen = false;
+        flushQueuedPhotoRender();
+      }
+    }, 800);
+  });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && store && S && S.me) store.heartbeat();
   });
@@ -3328,6 +3606,8 @@ if (typeof module !== "undefined" && module.exports) {
     tutorialKey, tutorialSeenFor, markTutorialSeenFor, tutorialSlidesFor,
     openTutorial, closeTutorial, syncTutorialWithState,
     isIOSDevice, isIOSSafari, isStandaloneDisplay, shouldShowIOSInstall,
+    processPhotoFile, looksLikePhotoFile, isHeicPhoto, photoFileExtension, PHOTO_MAX_CHARS,
+    isValidPhotoDataUrl, encodePhotoCanvas, savePhotoWithRetry, photoDecodeAttempts,
     LocalStore, FirebaseStore, emptyDemoData, ADMIN_SLUG, DEFAULT_RULES
   };
 }

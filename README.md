@@ -112,6 +112,10 @@ Per quello l'app usa **Firebase** (Authentication + Firestore),
 che ha un piano gratuito adatto a una classe.
 La foto profilo è una piccola immagine compressa salvata nel profilo:
 non serve Firebase Storage, che può richiedere un piano a pagamento.
+Dal profilo la foto si salva da sola appena viene scelta da computer o
+telefono (JPG, PNG, WebP e altri formati leggibili dal browser vengono
+ridimensionati automaticamente; le foto HEIC non leggibili dal browser
+vanno prima salvate come JPG o PNG).
 
 ## Passi per andare online (tutto gratuito)
 
@@ -242,3 +246,5 @@ e gestisce i gruppi, e nessuno può leggere le password altrui.
   altri dispositivi come app Web dalla schermata Home
 - `sfondo-1b.jpg` — immagine di sfondo della classe
 - `README.md` — questo file
+
+Foto profilo: scelta da PC/telefono con salvataggio automatico, retry e verifica; se il salvataggio fallisce resta il pulsante "Riprova a salvare la foto" senza riselezionare il file.
