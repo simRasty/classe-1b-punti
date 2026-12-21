@@ -10,8 +10,8 @@ const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 22;
-const APP_VERSION_LABEL = "v22";
+const APP_VERSION = 23;
+const APP_VERSION_LABEL = "v23";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -2188,6 +2188,8 @@ const clearedFormKeys = new Set();
 let peopleFilter = "";
 let latestAppVersion = APP_VERSION;
 let selectedGroupId = "";
+let selectedActionId = "";
+let actionEditReturnView = "cronologia";
 let updateNoticeShownFor = 0;
 let actionTargetId = "";
 let seenNotificationIds = null;
@@ -2469,7 +2471,7 @@ function render(force) {
       cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
       richieste: richiesteView,
       gestione: gestioneView, profilo: profiloView, app: appDownloadsView,
-      "chat-gruppo": groupChatView
+      "chat-gruppo": groupChatView, "modifica-azione": modificaAzioneView
     };
     html = renderers[currentView]();
   }
@@ -2513,7 +2515,7 @@ function availableViews() {
 function allowedViews() {
   if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo"];
   const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
-    "regolamento", "cronologia", "gruppi", "chat-gruppo", "notifiche", "richieste", "profilo", "app"];
+    "regolamento", "cronologia", "gruppi", "chat-gruppo", "modifica-azione", "notifiche", "richieste", "profilo", "app"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
@@ -2531,7 +2533,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=22" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=23" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2621,7 +2623,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=22" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=23" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2694,19 +2696,43 @@ function announcementsSection() {
   }
   return html + "</section>";
 }
-function actionModifyForm(a) {
-  if (!canModifyAction(S.me, a) || !S.rules.length) return "";
+function actionAdminButtons(a) {
+  if (!isRepUser(S.me)) return "";
+  return '<div class="inline-actions action-admin-actions">' +
+    (canModifyAction(S.me, a)
+      ? '<button type="button" class="secondary small-btn" data-action="edit-action" data-id="' + a.id + '">Modifica</button>'
+      : "") +
+    '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Elimina</button>' +
+    "</div>";
+}
+function modificaAzioneView() {
+  const a = (S.actions || []).find((x) => x.id === selectedActionId);
+  let html = backButton(actionEditReturnView, actionEditReturnView === "gestione" ? "Gestione classe" : "Cronologia");
+  html += screenHead("azioni", "Modifica azione",
+    "Amministratore e rappresentanti possono modificare o eliminare le azioni.");
+  if (!a || !canModifyAction(S.me, a)) {
+    return html + '<section class="card"><div class="empty">' +
+      "Questa azione non è più disponibile oppure non hai il permesso di modificarla.</div></section>";
+  }
   const rules = S.rules.slice().sort((x, y) => y.points - x.points);
-  return '<details class="disclosure action-edit" data-details-key="edit-action-' + a.id + '">' +
-    '<summary>Modifica azione</summary><div class="disclosure-body">' +
-    '<form data-form="update-action" data-id="' + a.id + '">' +
-    '<label style="margin-top:0">Regola</label><select name="ruleId" required>' +
+  html += '<section class="card"><div class="row-item" style="padding:0;border:0">' +
+    avatarHtml(userById(a.targetId) || { firstName: a.targetName, lastName: "" }, "", false) +
+    '<div class="row-main"><div class="row-title"><span class="name-text">' + esc(a.targetName) + "</span></div>" +
+    '<div class="row-sub wrap-sub">Segnalata da ' + esc(a.reporterName) + " · " + fmtDate(a.createdAt) +
+    (a.status === "approved" ? " · approvata" : " · in attesa") + "</div></div>" +
+    pointsPill(a.points) + "</div></section>";
+  html += '<section class="card"><form data-form="update-action" data-id="' + a.id + '">' +
+    '<label style="margin-top:0">Regola e punti</label><select name="ruleId" required>' +
     rules.map((r) => '<option value="' + r.id + '"' +
       (r.id === a.ruleId ? " selected" : "") + ">" + esc(r.title) +
       " (" + fmtPoints(r.points) + " punti)</option>").join("") + "</select>" +
     '<label>Nota</label><input name="note" maxlength="240" value="' + esc(a.note || "") + '">' +
-    '<div class="actions-row"><button type="submit" class="small-btn">Salva modifica</button></div>' +
-    "</form></div></details>";
+    '<div class="actions-row"><button type="submit">Salva modifica</button></div></form>' +
+    '<hr class="sep"><p class="muted small">Se l\'azione è sbagliata puoi eliminarla: ' +
+    "i punti approvati si tolgono subito da classifica e gruppi.</p>" +
+    '<div class="actions-row"><button type="button" class="danger" data-action="delete-action" data-id="' +
+    a.id + '">Elimina azione</button></div></section>';
+  return html;
 }
 function actionRow(a, showDelete) {
   const target = userById(a.targetId);
@@ -2723,9 +2749,10 @@ function actionRow(a, showDelete) {
     " · " + fmtDate(a.decidedAt || a.createdAt) +
     (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" +
     (isDuplicate ? '<span class="points-pill duplicate">0 punti</span>' : pointsPill(a.points)) +
-    (showDelete && canDeleteAction(S.me, a)
-      ? '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>'
-      : "") + actionModifyForm(a) + "</div>";
+    (isRepUser(S.me) ? actionAdminButtons(a)
+      : showDelete && canDeleteAction(S.me, a)
+        ? '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Elimina</button>'
+        : "") + "</div>";
 }
 function personeView() {
   const points = computePoints(S.users, S.actions);
@@ -3110,9 +3137,7 @@ function pendingActionsCard() {
             '<div class="duplicate-report"><strong>' + esc(a.reporterName) + "</strong> · " +
             fmtTime(a.createdAt) +
             (a.note ? '<div class="row-sub wrap-sub">Nota: ' + esc(a.note) + "</div>" : "") +
-            '<div class="inline-actions"><button type="button" class="danger small-btn" ' +
-            'data-action="delete-action" data-id="' + a.id + '">Togli segnalazione</button></div>' +
-            actionModifyForm(a) +
+            actionAdminButtons(a) +
             "</div>").join("") + "</div>" +
           warning + ownMessage +
           (ownReport ? "" :
@@ -3135,8 +3160,7 @@ function pendingActionsCard() {
         (ownReport ? "" :
           '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
           '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>') +
-        '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>' +
-        "</div>" + actionModifyForm(a) + "</div>";
+        "</div>" + actionAdminButtons(a) + "</div>";
     }).join("") + "</div>";
   }
   return html + "</section>";
@@ -3160,7 +3184,8 @@ function cronologiaView() {
         '<div class="row-sub wrap-sub">In attesa di approvazione · ' + fmtDate(a.createdAt) +
         (a.note ? "<br>Nota: " + esc(a.note) : "") + "</div></div>" +
         pointsPill(a.points) +
-        '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli</button>' +
+        (isRepUser(S.me) ? actionAdminButtons(a)
+          : '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Elimina</button>') +
         "</div>").join("") + "</div></section>";
   }
   return screenHead("cronologia", "Cronologia", "Le azioni approvate, i punti assegnati o tolti e i doppioni senza punti.") +
@@ -4183,7 +4208,7 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
-      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat"];
+      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat", "edit-action"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -4223,6 +4248,13 @@ function bindEvents() {
       else if (action === "open-group-chat") {
         selectedGroupId = id;
         currentView = "chat-gruppo";
+        render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "edit-action") {
+        selectedActionId = id;
+        actionEditReturnView = currentView === "gestione" ? "gestione" : "cronologia";
+        currentView = "modifica-azione";
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -4332,18 +4364,22 @@ function bindEvents() {
         const targetAction = S.actions.find((a) => a.id === id);
         if (!targetAction) return;
         const ok = await confirmDialog({
-          title: "Togliere questa azione?",
-          message: "Vuoi togliere per sempre l'azione di " + targetAction.targetName +
+          title: "Eliminare questa azione?",
+          message: "Vuoi eliminare per sempre l'azione di " + targetAction.targetName +
             ": " + targetAction.ruleTitle + " (" + fmtPoints(targetAction.points) + " punti)?" +
             (targetAction.status === "approved"
               ? " Era già approvata: i punti si tolgono subito dalla classifica e dai gruppi."
               : " Non è ancora approvata: nessun punto verrà assegnato."),
-          confirmLabel: "Sì, togli azione", danger: true
+          confirmLabel: "Sì, elimina azione", danger: true
         });
-        if (ok) await run(() => store.deleteAction(id),
-          targetAction.status === "approved"
-            ? "Azione tolta: punti rimossi dalla classifica."
-            : "Segnalazione tolta.");
+        if (ok) {
+          await run(() => store.deleteAction(id),
+            targetAction.status === "approved"
+              ? "Azione eliminata: punti rimossi dalla classifica."
+              : "Segnalazione eliminata.");
+          if (currentView === "modifica-azione") currentView = actionEditReturnView;
+          render();
+        }
       }
       else if (action === "toggle-rule-edit") {
         const editKey = "edit-rule-" + id;
@@ -4576,6 +4612,7 @@ function bindEvents() {
         await run(() => store.updateAction(form.dataset.id, data.get("ruleId"), data.get("note")),
           "Azione modificata.");
         clearFormDraft("update-action", form.dataset.id, "edit-action-" + form.dataset.id);
+        if (currentView === "modifica-azione") currentView = actionEditReturnView;
         render();
       } else if (kind === "report-action") {
         const target = userById(data.get("targetId"));

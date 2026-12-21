@@ -300,6 +300,11 @@ cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
 password vecchia. Se Firebase richiede un accesso recente, l'app lo
 spiega e chiede di rientrare prima di riprovare.
 
+Aggiornamento v23: pulsanti Modifica ed Elimina ben visibili su ogni
+azione per amministratore e rappresentanti, in Cronologia e in
+Gestione classe. Modifica apre una pagina dedicata per cambiare
+regola, punti e nota oppure eliminare l'azione.
+
 Aggiornamento v22: chat privata per ogni gruppo in Altro > Gruppi >
 Chat del gruppo. Leggono e scrivono solo i membri del gruppo:
 rappresentanti fuori dal gruppo e professoressa non la vedono, anche
