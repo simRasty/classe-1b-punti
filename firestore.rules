@@ -413,6 +413,30 @@ service cloud.firestore {
             && ownPendingCleanup());
     }
 
+    // Chat privata del gruppo: leggono e scrivono solo i membri.
+    // Rappresentanti fuori dal gruppo e professoressa non leggono.
+    match /groupMessages/{messageId} {
+      function isGroupMember(groupId) {
+        return isApprovedStudent()
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && request.auth.uid in
+            get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+      }
+      allow get, list: if isGroupMember(resource.data.groupId);
+      allow create: if isGroupMember(request.resource.data.groupId)
+        && request.resource.data.keys().hasOnly([
+          'groupId', 'authorId', 'authorName', 'text', 'createdAt'
+        ])
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt is int;
+      allow update: if false;
+      allow delete: if (signedIn() && resource.data.authorId == request.auth.uid)
+        || canDeleteAccount(resource.data.authorId);
+    }
+
     match /groups/{groupId} {
       allow get, list: if isApproved();
       allow create: if isRep()

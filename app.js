@@ -10,8 +10,8 @@ const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 21;
-const APP_VERSION_LABEL = "v21";
+const APP_VERSION = 22;
+const APP_VERSION_LABEL = "v22";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -145,6 +145,20 @@ function canModifyAction(actor, action) {
 }
 function canSeeAppDownloads(user) {
   return !!(user && user.status === "approved" && user.role === "student");
+}
+const GROUP_MESSAGE_MAX = 500;
+function isGroupMember(user, group) {
+  return !!(user && user.status === "approved" && user.role === "student" &&
+    group && Array.isArray(group.memberIds) && group.memberIds.includes(user.id));
+}
+function canSeeGroupChat(user, group) { return isGroupMember(user, group); }
+function cleanGroupMessageText(text) {
+  return String(text || "").trim().slice(0, GROUP_MESSAGE_MAX);
+}
+function visibleGroupMessages(user, groups, messages) {
+  const allowed = new Set((groups || []).filter((g) => canSeeGroupChat(user, g)).map((g) => g.id));
+  return (messages || []).filter((m) => allowed.has(m.groupId))
+    .slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 function isNewerAppVersion(latestVersion, currentVersion) {
   return Number(latestVersion) > Number(currentVersion || APP_VERSION);
@@ -500,6 +514,7 @@ function emptyDemoData() {
     notifications: [],
     requests: [],
     announcements: [],
+    groupMessages: [],
     presence: {}
   };
 }
@@ -535,6 +550,7 @@ class LocalStore {
         notifications: parsed.notifications || [],
         requests: parsed.requests || [],
         announcements: parsed.announcements || [],
+        groupMessages: parsed.groupMessages || [],
         presence: parsed.presence || {}
       };
     } catch (e) { return emptyDemoData(); }
@@ -550,6 +566,7 @@ class LocalStore {
       groups: this.data.groups, notifications: this.data.notifications,
       requests: this.data.requests || [],
       announcements: canSeeAnnouncements(me) ? (this.data.announcements || []) : [],
+      groupMessages: visibleGroupMessages(me, this.data.groups, this.data.groupMessages || []),
       presence: canSeeOnlineStatus(me) ? (this.data.presence || {}) : {}
     };
   }
@@ -637,6 +654,7 @@ class LocalStore {
     this.data.notifications = this.data.notifications.filter((n) => n.createdBy !== userId && n.toUserId !== userId);
     this.data.requests = (this.data.requests || []).filter((r) => r.authorId !== userId);
     this.data.announcements = (this.data.announcements || []).filter((a) => a.authorId !== userId);
+    this.data.groupMessages = (this.data.groupMessages || []).filter((m) => m.authorId !== userId);
     this.data.groups.forEach((g) => {
       g.memberIds = (g.memberIds || []).filter((id) => id !== userId);
       if (g.leaderId === userId) g.leaderId = "";
@@ -962,6 +980,29 @@ class LocalStore {
     this.data.groups = this.data.groups.filter((g) => g.id !== groupId);
     this.save(); this.emit();
   }
+  async sendGroupMessage(groupId, text) {
+    const me = this.requireMe();
+    const group = this.data.groups.find((g) => g.id === groupId);
+    if (!canSeeGroupChat(me, group)) throw new Error("Questa chat è solo per i membri del gruppo.");
+    const clean = cleanGroupMessageText(text);
+    if (!clean) throw new Error("Scrivi un messaggio.");
+    const message = {
+      id: uid(), groupId, authorId: me.id, authorName: fullName(me),
+      text: clean, createdAt: Date.now()
+    };
+    if (!Array.isArray(this.data.groupMessages)) this.data.groupMessages = [];
+    this.data.groupMessages.push(message);
+    this.save(); this.emit();
+    return message;
+  }
+  async deleteGroupMessage(messageId) {
+    const me = this.requireMe();
+    const message = (this.data.groupMessages || []).find((m) => m.id === messageId);
+    if (!message) throw new Error("Messaggio non trovato.");
+    if (message.authorId !== me.id) throw new Error("Puoi eliminare solo i tuoi messaggi.");
+    this.data.groupMessages = this.data.groupMessages.filter((m) => m.id !== messageId);
+    this.save(); this.emit();
+  }
   async createRequest(type, text) {
     const me = this.requireMe();
     if (me.status !== "approved") throw new Error("Solo gli utenti approvati possono inviare domande e richieste.");
@@ -1088,7 +1129,9 @@ class FirebaseStore {
     this.requestsMode = "";
     this.announcementsUnsub = null;
     this.presenceUnsub = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], presence: {} };
+    this.groupChatUnsubs = {};
+    this.groupChatUnsubs = {};
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], groupMessages: [], presence: {} };
     this.unsubscribers = [];
     firebase.initializeApp(config);
     this.auth = firebase.auth();
@@ -1108,6 +1151,7 @@ class FirebaseStore {
       notifications: this.collections.notifications,
       requests: this.collections.requests || [],
       announcements: canSeeAnnouncements(this.meDoc) ? (this.collections.announcements || []) : [],
+      groupMessages: visibleGroupMessages(this.meDoc, this.collections.groups, this.collections.groupMessages || []),
       presence: canSeeOnlineStatus(this.meDoc) ? (this.collections.presence || {}) : {}
     };
   }
@@ -1122,6 +1166,8 @@ class FirebaseStore {
     this.announcementsUnsub = null;
     if (this.presenceUnsub) { try { this.presenceUnsub(); } catch (e) {} }
     this.presenceUnsub = null;
+    Object.values(this.groupChatUnsubs || {}).forEach((u) => { try { u(); } catch (e) {} });
+    this.groupChatUnsubs = {};
   }
   onAuth(user) {
     this.readyFlag = true;
@@ -1130,7 +1176,7 @@ class FirebaseStore {
     this.subscribedAll = false;
     this.clearSubs();
     this.meDoc = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], presence: {} };
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], groupMessages: [], presence: {} };
     if (!user) { this.emit(); return; }
     const unsubMe = this.db.collection("users").doc(user.uid).onSnapshot((doc) => {
       this.meDoc = doc.exists ? Object.assign({ id: doc.id }, doc.data()) : null;
@@ -1141,6 +1187,7 @@ class FirebaseStore {
         this.subscribeRequests();
         this.subscribeAnnouncements();
         this.subscribePresence();
+        this.subscribeGroupChats();
       }
       this.emit();
     }, () => this.emit());
@@ -1197,6 +1244,39 @@ class FirebaseStore {
       this.emit();
     }, () => {});
   }
+  subscribeGroupChats() {
+    // Chat private: ci si iscrive solo ai gruppi di cui si e' membri.
+    // Rappresentanti non membri e professoressa non ricevono nulla,
+    // e le regole Firestore negano loro la lettura.
+    if (!this.meDoc || this.meDoc.status !== "approved" || this.meDoc.role !== "student") {
+      Object.values(this.groupChatUnsubs || {}).forEach((u) => { try { u(); } catch (e) {} });
+      this.groupChatUnsubs = {};
+      this.collections.groupMessages = [];
+      return;
+    }
+    const myGroupIds = (this.collections.groups || [])
+      .filter((g) => canSeeGroupChat(this.meDoc, g)).map((g) => g.id);
+    Object.keys(this.groupChatUnsubs || {}).forEach((groupId) => {
+      if (!myGroupIds.includes(groupId)) {
+        try { this.groupChatUnsubs[groupId](); } catch (e) {}
+        delete this.groupChatUnsubs[groupId];
+      }
+    });
+    this.collections.groupMessages = (this.collections.groupMessages || [])
+      .filter((m) => myGroupIds.includes(m.groupId));
+    myGroupIds.forEach((groupId) => {
+      if (this.groupChatUnsubs[groupId]) return;
+      this.groupChatUnsubs[groupId] = this.db.collection("groupMessages")
+        .where("groupId", "==", groupId)
+        .onSnapshot((snap) => {
+          const others = (this.collections.groupMessages || [])
+            .filter((m) => m.groupId !== groupId);
+          this.collections.groupMessages = others.concat(
+            snap.docs.map((d) => Object.assign({ id: d.id }, d.data())));
+          this.emit();
+        }, () => {});
+    });
+  }
   subscribeAll() {
     if (this.subscribedAll) return;
     this.subscribedAll = true;
@@ -1207,6 +1287,7 @@ class FirebaseStore {
       const unsub = this.db.collection(name).onSnapshot((snap) => {
         this.collections[name] = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
         if (name === "rules") this.rulesLoaded = true;
+        if (name === "groups") this.subscribeGroupChats();
         this.emit();
       }, () => {});
       this.unsubscribers.push(unsub);
@@ -1461,6 +1542,9 @@ class FirebaseStore {
     (this.collections.announcements || [])
       .filter((a) => a.authorId === userId)
       .forEach((a) => ops.push((batch) => batch.delete(this.db.collection("announcements").doc(a.id))));
+    (this.collections.groupMessages || [])
+      .filter((m) => m.authorId === userId)
+      .forEach((m) => ops.push((batch) => batch.delete(this.db.collection("groupMessages").doc(m.id))));
     ops.push((batch) => batch.delete(this.db.collection("presence").doc(userId)));
     this.collections.groups
       .filter((g) => (g.memberIds || []).includes(userId) || g.leaderId === userId)
@@ -1918,6 +2002,30 @@ class FirebaseStore {
     try { await this.db.collection("groups").doc(groupId).delete(); }
     catch (e) { throw operationError(e, "Gruppo non eliminato: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova."); }
   }
+  async sendGroupMessage(groupId, text) {
+    const me = this.requireMe();
+    const group = this.collections.groups.find((g) => g.id === groupId);
+    if (!canSeeGroupChat(me, group)) throw new Error("Questa chat è solo per i membri del gruppo.");
+    const clean = cleanGroupMessageText(text);
+    if (!clean) throw new Error("Scrivi un messaggio.");
+    try {
+      const ref = await this.db.collection("groupMessages").add({
+        groupId, authorId: me.id, authorName: fullName(me),
+        text: clean, createdAt: Date.now()
+      });
+      return { id: ref.id };
+    } catch (e) {
+      throw operationError(e, "Messaggio non inviato: questa chat è solo per i membri del gruppo.");
+    }
+  }
+  async deleteGroupMessage(messageId) {
+    const me = this.requireMe();
+    const message = (this.collections.groupMessages || []).find((m) => m.id === messageId);
+    if (!message) throw new Error("Messaggio non trovato.");
+    if (message.authorId !== me.id) throw new Error("Puoi eliminare solo i tuoi messaggi.");
+    try { await this.db.collection("groupMessages").doc(messageId).delete(); }
+    catch (e) { throw operationError(e, "Messaggio non eliminato. Puoi eliminare solo i tuoi messaggi."); }
+  }
   async createRequest(type, text) {
     const me = this.requireMe();
     if (me.status !== "approved") throw new Error("Solo gli utenti approvati possono inviare domande e richieste.");
@@ -2079,9 +2187,11 @@ const detailsOpenState = new Map();
 const clearedFormKeys = new Set();
 let peopleFilter = "";
 let latestAppVersion = APP_VERSION;
+let selectedGroupId = "";
 let updateNoticeShownFor = 0;
 let actionTargetId = "";
 let seenNotificationIds = null;
+let seenGroupMessageIds = null;
 let lastMeId = null;
 let seedingRulesFor = "";
 let tutorialState = null;
@@ -2358,7 +2468,8 @@ function render(force) {
       classifiche: classificheView, regolamento: regolamentoView, altro: altroView,
       cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
       richieste: richiesteView,
-      gestione: gestioneView, profilo: profiloView, app: appDownloadsView
+      gestione: gestioneView, profilo: profiloView, app: appDownloadsView,
+      "chat-gruppo": groupChatView
     };
     html = renderers[currentView]();
   }
@@ -2376,6 +2487,10 @@ function render(force) {
   }
   if (currentView === "notifiche" && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
+  }
+  if (currentView === "chat-gruppo") {
+    const list = document.getElementById("group-chat-list");
+    if (list) list.scrollTop = list.scrollHeight;
   }
   maybeSeedDefaultRules();
   syncTutorialWithState();
@@ -2398,7 +2513,7 @@ function availableViews() {
 function allowedViews() {
   if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo"];
   const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
-    "regolamento", "cronologia", "gruppi", "notifiche", "richieste", "profilo", "app"];
+    "regolamento", "cronologia", "gruppi", "chat-gruppo", "notifiche", "richieste", "profilo", "app"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
@@ -2416,7 +2531,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=21" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=22" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2506,7 +2621,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=21" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=22" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -3089,7 +3204,12 @@ function gruppiView() {
       (g.leaderId === u.id ? '<span class="tag gold">Rappresentante</span>' : "") + "</div></div>" +
       pointsPill(points[u.id] || 0) + "</div>").join("") + "</div>"
       : '<div class="empty">Nessuna persona in questo gruppo per ora.</div>';
-    if (g.leaderId === S.me.id && !isRepUser(S.me)) {
+    if (canSeeGroupChat(S.me, g)) {
+      const unread = unreadGroupMessages(g.id);
+      card += '<div class="actions-row"><button type="button" data-action="open-group-chat" data-id="' +
+        g.id + '">Chat del gruppo' + (unread ? " (" + unread + " nuovi)" : "") + "</button></div>";
+    }
+    if (g.leaderId === S.me.id) {
       card += '<hr class="sep"><form data-form="rename-group" data-id="' + g.id + '">' +
         '<label style="margin-top:0">Nuovo nome del tuo gruppo</label>' +
         '<input name="name" maxlength="60" value="' + esc(g.name) + '" required>' +
@@ -3124,6 +3244,63 @@ function gruppiView() {
     }
     return card + "</section>";
   }).join("");
+  return html;
+}
+function groupChatSeenKey(groupId) {
+  return "classe1b_chat_seen_" + (S.me ? S.me.id : "") + "_" + groupId;
+}
+function unreadGroupMessages(groupId) {
+  try {
+    const seen = Number(localStorage.getItem(groupChatSeenKey(groupId))) || 0;
+    return (S.groupMessages || []).filter((m) => m.groupId === groupId &&
+      m.authorId !== S.me.id && (m.createdAt || 0) > seen).length;
+  } catch (e) { return 0; }
+}
+function markGroupChatSeen(groupId) {
+  try { localStorage.setItem(groupChatSeenKey(groupId), String(Date.now())); } catch (e) {}
+}
+function groupChatView() {
+  const group = (S.groups || []).find((g) => g.id === selectedGroupId);
+  let html = backButton("gruppi", "Gruppi");
+  if (!group || !canSeeGroupChat(S.me, group)) {
+    return html + screenHead("gruppi", "Chat del gruppo", "Chat privata.") +
+      '<section class="card"><div class="empty">Questa chat possono vederla solo i membri del gruppo.</div></section>';
+  }
+  markGroupChatSeen(group.id);
+  const members = (group.memberIds || []).map(userById).filter(Boolean);
+  const messages = visibleGroupMessages(S.me, S.groups, S.groupMessages || [])
+    .filter((m) => m.groupId === group.id);
+  html += screenHead("gruppi", group.name,
+    "Chat privata: la vedono solo i " + members.length + " membri del gruppo.");
+  html += '<section class="card chat-card"><div class="chat-members">' +
+    members.map((u) => '<span class="chat-member">' + avatarHtml(u, "tiny-av", true) +
+      esc(u.firstName) + (group.leaderId === u.id ? " · rappresentante" : "") + "</span>").join("") +
+    "</div>";
+  html += '<div class="chat-list" id="group-chat-list">';
+  if (!messages.length) {
+    html += '<div class="empty">Nessun messaggio per ora. Scrivi il primo.</div>';
+  } else {
+    html += messages.map((m) => {
+      const mine = m.authorId === S.me.id;
+      const author = userById(m.authorId);
+      return '<div class="chat-row ' + (mine ? "mine" : "theirs") + '">' +
+        (mine ? "" : avatarHtml(author || { firstName: m.authorName, lastName: "" }, "tiny-av", false)) +
+        '<div class="chat-bubble">' +
+        (mine ? "" : '<div class="chat-author">' + esc(m.authorName) + "</div>") +
+        '<div class="chat-text">' + esc(m.text) + "</div>" +
+        '<div class="chat-meta">' + fmtTime(m.createdAt) +
+        (mine ? ' · <button type="button" class="chat-delete" data-action="delete-group-message" data-id="' +
+          m.id + '">Elimina</button>' : "") +
+        "</div></div></div>";
+    }).join("");
+  }
+  html += "</div>";
+  html += '<form data-form="send-group-message" data-id="' + group.id + '" class="chat-form">' +
+    '<input name="text" maxlength="' + GROUP_MESSAGE_MAX + '" placeholder="Scrivi un messaggio" ' +
+    'autocomplete="off" required aria-label="Messaggio per il gruppo">' +
+    '<button type="submit" aria-label="Invia messaggio">Invia</button></form>';
+  html += '<p class="help">Solo i membri del gruppo possono leggere e scrivere. ' +
+    "Il professore e i rappresentanti fuori dal gruppo non vedono questa chat.</p></section>";
   return html;
 }
 function requestTypeLabel(type) { return REQUEST_TYPES[type] || "Richiesta"; }
@@ -3938,11 +4115,28 @@ function showToast(title, text) {
   }, 3500);
 }
 function checkNewNotifications() {
-  if (!S || !S.me) { seenNotificationIds = null; lastMeId = null; return; }
+  if (!S || !S.me) { seenNotificationIds = null; seenGroupMessageIds = null; lastMeId = null; return; }
   if (lastMeId !== S.me.id) {
     lastMeId = S.me.id;
     seenNotificationIds = new Set(S.notifications.map((n) => n.id));
+    seenGroupMessageIds = new Set((S.groupMessages || []).map((m) => m.id));
     return;
+  }
+  if (!seenGroupMessageIds) seenGroupMessageIds = new Set();
+  const freshMessages = [];
+  (S.groupMessages || []).forEach((m) => {
+    if (seenGroupMessageIds.has(m.id)) return;
+    seenGroupMessageIds.add(m.id);
+    if (m.authorId !== S.me.id) freshMessages.push(m);
+  });
+  if (freshMessages.length) {
+    Sound.notify();
+    const latestMessage = freshMessages[freshMessages.length - 1];
+    if (!(currentView === "chat-gruppo" && selectedGroupId === latestMessage.groupId)) {
+      const group = (S.groups || []).find((g) => g.id === latestMessage.groupId);
+      showToast(group ? group.name : "Chat del gruppo",
+        latestMessage.authorName + ": " + latestMessage.text);
+    }
   }
   if (!seenNotificationIds) seenNotificationIds = new Set();
   const fresh = [];
@@ -3989,7 +4183,7 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
-      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app"];
+      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -4025,6 +4219,16 @@ function bindEvents() {
       }
       else if (action === "install-ios") {
         iosInstallDialog();
+      }
+      else if (action === "open-group-chat") {
+        selectedGroupId = id;
+        currentView = "chat-gruppo";
+        render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "delete-group-message") {
+        await run(() => store.deleteGroupMessage(id), "Messaggio eliminato.");
+        render();
       }
       else if (action === "update-app") {
         window.location.reload();
@@ -4384,6 +4588,12 @@ function bindEvents() {
         clearFormDraft("report-action", "", "");
         currentView = "persone";
         render();
+      } else if (kind === "send-group-message") {
+        await run(() => store.sendGroupMessage(form.dataset.id, data.get("text")), "Messaggio inviato.");
+        clearFormDraft("send-group-message", form.dataset.id, "");
+        form.reset();
+        Sound.success();
+        render();
       } else if (kind === "create-request") {
         await run(() => store.createRequest(data.get("type"), data.get("text")),
           "Richiesta inviata ai rappresentanti di classe.");
@@ -4522,6 +4732,8 @@ if (typeof module !== "undefined" && module.exports) {
     presenceLastSeen, isUserOnline,
     APP_VERSION, canDirectAddAction, actionInitialStatus, canModifyAction,
     canSeeAppDownloads, isNewerAppVersion,
+    GROUP_MESSAGE_MAX, isGroupMember, canSeeGroupChat, cleanGroupMessageText,
+    visibleGroupMessages,
     captureFormState, restoreFormState, clearFormDraft, formDrafts, detailsOpenState,
     friendlyError, registrationError, validateNewPassword, isPasswordField,
     passwordFieldHtml, togglePasswordVisibility, hidePasswordFields,

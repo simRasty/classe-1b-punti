@@ -300,6 +300,15 @@ cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
 password vecchia. Se Firebase richiede un accesso recente, l'app lo
 spiega e chiede di rientrare prima di riprovare.
 
+Aggiornamento v22: chat privata per ogni gruppo in Altro > Gruppi >
+Chat del gruppo. Leggono e scrivono solo i membri del gruppo:
+rappresentanti fuori dal gruppo e professoressa non la vedono, anche
+nelle regole Firestore (raccolta groupMessages). Bolle animate,
+vibrazione/suono ai nuovi messaggi, messaggi non letti sul pulsante,
+eliminazione dei propri messaggi. Il rappresentante del gruppo puo'
+cambiare il nome del gruppo. Le Comunicazioni in Home restano
+separate: le scrivono i rappresentanti e le vedono tutti gli studenti.
+
 Aggiornamento v21: i rappresentanti aggiungono azioni ai compagni
 subito, senza consenso dell'altro rappresentante; se le aggiungono a
 se stessi restano in attesa dell'altro rappresentante. I
