@@ -563,6 +563,23 @@ service cloud.firestore {
         || (resource.data.authorId == request.auth.uid && ownPendingCleanup());
     }
 
+    // Codici push dei telefoni: ognuno scrive solo il proprio,
+    // nessuno li legge dall'app. Li usa solo il sender privato.
+    match /pushTokens/{tokenId} {
+      allow get, list: if false;
+      allow create, update: if isApproved()
+        && request.resource.data.keys().hasOnly(['userId', 'token', 'platform', 'enabled', 'updatedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.token is string
+        && request.resource.data.token.size() > 20
+        && request.resource.data.token.size() < 500
+        && request.resource.data.platform == 'android'
+        && request.resource.data.enabled is bool
+        && request.resource.data.updatedAt is int;
+      allow delete: if isApproved()
+        && resource.data.userId == request.auth.uid;
+    }
+
     match /notifications/{notificationId} {
       allow get, list: if isApproved();
       // Anche chi si e' appena registrato puo' creare la notifica

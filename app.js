@@ -11,8 +11,8 @@ const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const NOTIFICATIONS_KEY = "classe1b_notifications_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 28;
-const APP_VERSION_LABEL = "v28";
+const APP_VERSION = 29;
+const APP_VERSION_LABEL = "v29";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -491,6 +491,22 @@ function notificationsEnabled() {
 function setNotificationsEnabled(enabled) {
   try { localStorage.setItem(NOTIFICATIONS_KEY, enabled ? "1" : "0"); } catch (e) {}
 }
+function currentPushToken() {
+  const bridge = androidNotificationBridge();
+  if (bridge && typeof bridge.getPushToken === "function") {
+    try {
+      const token = String(bridge.getPushToken() || "");
+      if (token) { try { localStorage.setItem("classe1b_push_token", token); } catch (e) {} return token; }
+    } catch (e) {}
+  }
+  try { return localStorage.getItem("classe1b_push_token") || ""; } catch (e) { return ""; }
+}
+async function syncPushToken() {
+  if (!S || !S.me || S.me.status !== "approved" || !store || !store.savePushToken) return;
+  const token = currentPushToken();
+  if (!token) return;
+  try { await store.savePushToken(token, notificationsEnabled()); } catch (e) {}
+}
 function notificationSettingsCard() {
   const enabled = notificationsEnabled();
   const permission = notificationPermissionState();
@@ -503,7 +519,7 @@ function notificationSettingsCard() {
     "Attiva le notifiche";
   const subText = enabled ? "Tocca l'interruttore per disattivarle." :
     unsupported ? (isAndroid
-      ? "Scaricarla non basta: apri il file scaricato e tocca Installa/Aggiorna. Poi chiudi questa app e apri quella nuova."
+      ? "Scaricarla non basta: apri il file scaricato e tocca Installa/Aggiorna. Poi apri la nuova app: le notifiche arrivano anche a app chiusa, come WhatsApp."
       : "Da questa schermata il telefono non puo' mandarle. Installa l'app da Safari, poi torna qui.") :
     "Tocca l'interruttore e consenti quando il telefono lo chiede.";
   const toggle = unsupported && isAndroid
@@ -547,13 +563,23 @@ if (typeof window !== "undefined") {
   window.__classe1bNotificationPermission = function (permission) {
     if (permission === "granted") {
       setNotificationsEnabled(true);
+      syncPushToken();
       sendDeviceNotification("Classe 1B", "Notifiche attive. Le riceverai anche fuori dall'app.", true);
       showToast("Notifiche", "Notifiche attive.");
     } else {
       setNotificationsEnabled(false);
+      syncPushToken();
       showToast("Notifiche", "Permesso non concesso. Puoi riprovare dalle impostazioni notifiche.");
     }
     render(true);
+  };
+}
+if (typeof window !== "undefined") {
+  window.__classe1bPushToken = function (token) {
+    if (token) {
+      try { localStorage.setItem("classe1b_push_token", String(token)); } catch (e) {}
+      syncPushToken();
+    }
   };
 }
 const Sound = {
@@ -662,6 +688,7 @@ class LocalStore {
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
+  async savePushToken() {}
   notify(audience, text, createdBy, toUserId) {
     this.data.notifications.push({
       id: uid(), audience, text, createdBy, toUserId: toUserId || null,
@@ -1388,6 +1415,22 @@ class FirebaseStore {
   requireMe() {
     if (!this.authUser || !this.meDoc) throw new Error("Devi prima accedere.");
     return this.meDoc;
+  }
+  async savePushToken(token, enabled) {
+    const me = this.requireMe();
+    if (!token) return;
+    let deviceId = "";
+    try {
+      deviceId = localStorage.getItem("classe1b_device_id") || "";
+      if (!deviceId) {
+        deviceId = Math.random().toString(36).slice(2, 10);
+        localStorage.setItem("classe1b_device_id", deviceId);
+      }
+    } catch (e) { deviceId = "telefono"; }
+    await this.db.collection("pushTokens").doc(me.id + "_" + deviceId).set({
+      userId: me.id, token: String(token), platform: "android",
+      enabled: !!enabled, updatedAt: Date.now()
+    });
   }
   async notify(audience, text, createdBy, toUserId) {
     await this.db.collection("notifications").add({
@@ -2647,7 +2690,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=28" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=29" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2737,7 +2780,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=28" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=29" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -4308,6 +4351,7 @@ function checkNewNotifications() {
     lastMeId = S.me.id;
     seenNotificationIds = new Set(S.notifications.map((n) => n.id));
     seenGroupMessageIds = new Set((S.groupMessages || []).map((m) => m.id));
+    syncPushToken();
     return;
   }
   if (!seenGroupMessageIds) seenGroupMessageIds = new Set();
@@ -4669,6 +4713,7 @@ function bindEvents() {
       else if (action === "toggle-notifications") {
         if (notificationsEnabled()) {
           setNotificationsEnabled(false);
+          await syncPushToken();
           showToast("Notifiche", "Notifiche disattivate. Le vedrai comunque dentro l'app.");
           render(true);
         } else {
@@ -4683,6 +4728,7 @@ function bindEvents() {
             const permission = await Notification.requestPermission();
             if (permission === "granted") {
               setNotificationsEnabled(true);
+              await syncPushToken();
               await sendDeviceNotification("Classe 1B", "Notifiche attive. Le riceverai anche fuori dall'app.", true);
               showToast("Notifiche", "Notifiche attive.");
             } else {
