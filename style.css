@@ -709,3 +709,17 @@ body.tutorial-open{overflow:hidden}
 @media (prefers-reduced-motion:reduce){.chat-row{animation:none}.chat-list{scroll-behavior:auto}}
 
 .action-admin-actions{width:100%;padding-left:0;margin-top:8px}
+
+/* Profilo persona e azioni: ottimizzato per telefono */
+.person-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer}
+.person-open .row-main{display:block;min-width:0}
+.person-open .row-title,.person-open .row-sub{display:flex}
+.person-profile-head{display:flex;align-items:center;gap:12px;min-width:0}
+.profile-av{width:58px;height:58px;font-size:18px;flex:0 0 auto}
+.person-actions{display:flex;flex-direction:column;gap:10px}
+.person-action{border:1px solid var(--line);border-radius:15px;padding:12px;background:#fff}
+.person-action-top{display:flex;align-items:flex-start;gap:10px}
+.person-action-title{font-size:16px;font-weight:800;line-height:1.3;overflow-wrap:anywhere}
+.person-action .action-admin-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.person-action .action-admin-actions button{min-height:44px;font-size:15px}
+@media (max-width:380px){.person-action .action-admin-actions{grid-template-columns:1fr 1fr}.person-profile-head{gap:9px}}
