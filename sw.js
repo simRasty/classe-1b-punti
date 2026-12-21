@@ -6,7 +6,7 @@
    - Cache solo per icone, sfondo e manifest.
    - Firebase e gli altri domini non vengono mai intercettati in cache:
      account, punti e notifiche restano sempre dati live. */
-const STATIC_CACHE = "classe1b-static-v12";
+const STATIC_CACHE = "classe1b-static-v26";
 const STATIC_ASSETS = [
   "manifest.webmanifest",
   "icon-192.png",
@@ -63,4 +63,16 @@ self.addEventListener("fetch", (event) => {
 
   // Navigazioni, HTML, JS, CSS e config: prima la rete, nessuna cache.
   event.respondWith(fetch(request));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ("focus" in client) return client.focus();
+      }
+      return clients.openWindow("./");
+    })
+  );
 });

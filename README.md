@@ -349,3 +349,9 @@ foto profilo di una persona per ingrandirla a tutto schermo e
 chiuderla con la X o toccando fuori. Il professore non ha la sezione
 Persone e non puo' aprire le foto ingrandite. Toccando il nome si
 apre invece il profilo con le azioni.
+
+Aggiornamento v26: Impostazioni notifiche facile da trovare in cima
+ad Altro, con interruttore attiva/disattiva e notifica di prova.
+Notifiche del dispositivo per azioni, approvazioni, comunicazioni,
+richieste e chat di gruppo quando l'app e' in secondo piano.
+Android 1.3 chiede il permesso notifiche e le mostra dal telefono.
