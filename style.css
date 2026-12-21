@@ -470,6 +470,9 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:17px 0}
 /* Tutorial primo ingresso */
 .m-icon.c-tutorial{background:#0284c7}
 .m-icon.c-installa{background:#111827}
+.m-icon.c-app{background:#16a34a}
+.button-link{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 16px;border-radius:13px;background:var(--accent);color:#fff;font-weight:750;text-decoration:none}
+.action-edit{margin-top:10px;width:100%}
 .install-steps{text-align:left;color:var(--muted);font-size:14.5px;line-height:1.45;margin:14px 0 0;padding-left:22px}
 .install-steps li{margin:7px 0}
 .install-steps strong{color:var(--ink)}

@@ -300,6 +300,18 @@ cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
 password vecchia. Se Firebase richiede un accesso recente, l'app lo
 spiega e chiede di rientrare prima di riprovare.
 
+Aggiornamento v21: i rappresentanti aggiungono azioni ai compagni
+subito, senza consenso dell'altro rappresentante; se le aggiungono a
+se stessi restano in attesa dell'altro rappresentante. I
+rappresentanti modificano ed eliminano le azioni direttamente. Al
+professore non si possono mettere azioni. In Altro, solo per gli
+studenti, c'e' il pulsante App: download Android dal sito,
+installazione iPhone/iPad da Safari e avviso "Nuova versione da
+aggiornare" quando version.json segnala una versione piu' nuova.
+L'APK Android 1.2 sta nel repository come classe-1b-punti.apk, cosi'
+si scarica direttamente dall'app web. Le regole Firestore vanno
+ripubblicate per azioni dirette e modifica azioni.
+
 Aggiornamento v20: in Persone l'ordine e' alfabetico per cognome,
 come il registro elettronico; il proprio profilo resta in alto solo
 nella propria schermata. La presenza online sta in una raccolta

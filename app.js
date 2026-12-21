@@ -10,6 +10,9 @@ const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const ONLINE_WINDOW_MS = 45000;
+const APP_VERSION = 21;
+const APP_VERSION_LABEL = "v21";
+const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
   const clean = (s) => String(s || "")
@@ -125,6 +128,27 @@ function isUserOnline(user, presence, now) {
   return !!lastSeen && ((now || Date.now()) - lastSeen < ONLINE_WINDOW_MS);
 }
 function canWriteAnnouncements(user) { return isRepUser(user); }
+function canDirectAddAction(actor, target) {
+  // Un rappresentante aggiunge subito un'azione a un compagno.
+  // Se la aggiunge a se stesso serve il consenso dell'altro
+  // rappresentante, quindi resta in attesa. Al professore mai:
+  // il bersaglio deve essere uno studente approvato.
+  return !!(isRepUser(actor) && target && target.status === "approved" &&
+    target.role === "student" && actor.id !== target.id);
+}
+function actionInitialStatus(actor, target) {
+  return canDirectAddAction(actor, target) ? "approved" : "pending";
+}
+function canModifyAction(actor, action) {
+  return !!(isRepUser(actor) && action &&
+    (action.status === "approved" || action.status === "pending"));
+}
+function canSeeAppDownloads(user) {
+  return !!(user && user.status === "approved" && user.role === "student");
+}
+function isNewerAppVersion(latestVersion, currentVersion) {
+  return Number(latestVersion) > Number(currentVersion || APP_VERSION);
+}
 function sortAnnouncements(announcements) {
   return (announcements || []).slice()
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -778,6 +802,27 @@ class LocalStore {
     }
     this.save(); this.emit();
   }
+  async updateAction(actionId, ruleId, note) {
+    const me = this.requireMe();
+    const action = this.data.actions.find((a) => a.id === actionId);
+    if (!action) throw new Error("Azione non trovata.");
+    if (!canModifyAction(me, action)) {
+      throw new Error("Solo un rappresentante di classe può modificare le azioni.");
+    }
+    const rule = this.data.rules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error("Scegli una regola dal regolamento.");
+    action.ruleId = rule.id;
+    action.ruleTitle = rule.title;
+    action.points = rule.points;
+    action.note = String(note || "").trim().slice(0, 240);
+    const text = fullName(me) + " ha modificato un'azione per " + action.targetName +
+      ": " + action.ruleTitle + " (" + fmtPoints(action.points) + " punti).";
+    [action.targetId, action.reporterId].forEach((userId) => {
+      if (userId && userId !== me.id) this.notify("user", text, me.id, userId);
+    });
+    this.save(); this.emit();
+    return action;
+  }
   async reportAction(targetId, ruleId, note) {
     const me = this.requireMe();
     if (me.status !== "approved" || me.role !== "student") throw new Error("Solo gli studenti approvati possono segnalare azioni.");
@@ -789,16 +834,26 @@ class LocalStore {
     if (hasPendingIdenticalReport(this.data.actions, me.id, target.id, rule.id)) {
       throw new Error(PENDING_REPORT_MESSAGE);
     }
+    const direct = canDirectAddAction(me, target);
+    const now = Date.now();
     const action = {
       id: uid(), reporterId: me.id, reporterName: fullName(me),
       targetId: target.id, targetName: fullName(target),
       ruleId: rule.id, ruleTitle: rule.title, points: rule.points,
       note: String(note || "").trim().slice(0, 240),
-      status: "pending", createdAt: Date.now(), decidedBy: null, decidedByName: "", decidedAt: null
+      status: direct ? "approved" : "pending", createdAt: now,
+      decidedBy: direct ? me.id : null,
+      decidedByName: direct ? fullName(me) : "",
+      decidedAt: direct ? now : null
     };
     this.data.actions.push(action);
-    this.notify("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
-      ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
+    if (direct) {
+      this.notify("all", fullName(me) + " ha aggiunto un'azione per " + fullName(target) +
+        ": " + rule.title + " (" + fmtPoints(rule.points) + " punti).", me.id);
+    } else {
+      this.notify("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
+        ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
+    }
     this.save(); this.emit();
     return action;
   }
@@ -1645,6 +1700,30 @@ class FirebaseStore {
         ": " + snapshot.ruleTitle + ".", me.id);
     }
   }
+  async updateAction(actionId, ruleId, note) {
+    const me = this.requireMe();
+    const action = this.collections.actions.find((a) => a.id === actionId);
+    if (!action) throw new Error("Azione non trovata.");
+    if (!canModifyAction(me, action)) {
+      throw new Error("Solo un rappresentante di classe può modificare le azioni.");
+    }
+    const rule = this.collections.rules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error("Scegli una regola dal regolamento.");
+    const cleanNote = String(note || "").trim().slice(0, 240);
+    try {
+      await this.db.collection("actions").doc(actionId).update({
+        ruleId: rule.id, ruleTitle: rule.title, points: rule.points, note: cleanNote
+      });
+    } catch (e) {
+      throw operationError(e, "Azione non modificata: il database ha rifiutato la modifica. Controlla di essere entrato come rappresentante di classe, poi riprova.");
+    }
+    const text = fullName(me) + " ha modificato un'azione per " + action.targetName +
+      ": " + rule.title + " (" + fmtPoints(rule.points) + " punti).";
+    for (const userId of [action.targetId, action.reporterId]) {
+      if (userId && userId !== me.id) await this.notifySafe("user", text, me.id, userId);
+    }
+    return { id: actionId };
+  }
   async reportAction(targetId, ruleId, note) {
     const me = this.requireMe();
     if (me.status !== "approved" || me.role !== "student") throw new Error("Solo gli studenti approvati possono segnalare azioni.");
@@ -1670,12 +1749,17 @@ class FirebaseStore {
       if (hasPendingIdenticalReport(fresh, me.id, target.id, rule.id)) {
         throw new Error(PENDING_REPORT_MESSAGE);
       }
+      const direct = canDirectAddAction(me, target);
+      const now = Date.now();
       ref = await this.db.collection("actions").add({
       reporterId: me.id, reporterName: fullName(me),
       targetId: target.id, targetName: fullName(target),
       ruleId: rule.id, ruleTitle: rule.title, points: rule.points,
       note: String(note || "").trim().slice(0, 240),
-      status: "pending", createdAt: Date.now(), decidedBy: null, decidedByName: "", decidedAt: null
+      status: direct ? "approved" : "pending", createdAt: now,
+      decidedBy: direct ? me.id : null,
+      decidedByName: direct ? fullName(me) : "",
+      decidedAt: direct ? now : null
     });
     } catch (e) {
       if (e && e.message === PENDING_REPORT_MESSAGE) throw e;
@@ -1683,8 +1767,13 @@ class FirebaseStore {
     } finally {
       this.reportingActionKeys.delete(reportKey);
     }
-    await this.notifySafe("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
-      ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
+    if (canDirectAddAction(me, target)) {
+      await this.notifySafe("all", fullName(me) + " ha aggiunto un'azione per " + fullName(target) +
+        ": " + rule.title + " (" + fmtPoints(rule.points) + " punti).", me.id);
+    } else {
+      await this.notifySafe("reps", fullName(me) + " ha segnalato un'azione per " + fullName(target) +
+        ": " + rule.title + " (" + fmtPoints(rule.points) + "). Da approvare.", me.id);
+    }
     return { id: ref.id };
   }
   async decideAction(actionId, decision) {
@@ -1960,6 +2049,7 @@ const ICONS = {
   richieste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>',
   profilo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-5.5 7.5-5.5s6.7 1.7 7.5 5.5"/></svg>',
   tutorial: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg>',
+  app: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>',
   installa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M12 7v7M8.8 11.2 12 14.4l3.2-3.2M10.8 18.2h2.4"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
@@ -1988,6 +2078,8 @@ const formDrafts = new Map();
 const detailsOpenState = new Map();
 const clearedFormKeys = new Set();
 let peopleFilter = "";
+let latestAppVersion = APP_VERSION;
+let updateNoticeShownFor = 0;
 let actionTargetId = "";
 let seenNotificationIds = null;
 let lastMeId = null;
@@ -2253,7 +2345,8 @@ function render(force) {
     nav.innerHTML = navViews.map((v) => {
       let badge = "";
       if (v.id === "altro") {
-        const total = unreadCount() + pending.registrations + pending.actions + pending.requests;
+        const total = unreadCount() + pending.registrations + pending.actions + pending.requests +
+        (canSeeAppDownloads(S.me) && isNewerAppVersion(latestAppVersion) ? 1 : 0);
         if (total > 0) badge = '<span class="badge-count">' + total + "</span>";
       }
       return '<button type="button" data-action="nav" data-view="' + v.id + '" class="' +
@@ -2265,7 +2358,7 @@ function render(force) {
       classifiche: classificheView, regolamento: regolamentoView, altro: altroView,
       cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
       richieste: richiesteView,
-      gestione: gestioneView, profilo: profiloView
+      gestione: gestioneView, profilo: profiloView, app: appDownloadsView
     };
     html = renderers[currentView]();
   }
@@ -2305,7 +2398,7 @@ function availableViews() {
 function allowedViews() {
   if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo"];
   const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
-    "regolamento", "cronologia", "gruppi", "notifiche", "richieste", "profilo"];
+    "regolamento", "cronologia", "gruppi", "notifiche", "richieste", "profilo", "app"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
@@ -2323,7 +2416,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=20" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=21" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2413,7 +2506,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=20" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=21" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2486,6 +2579,20 @@ function announcementsSection() {
   }
   return html + "</section>";
 }
+function actionModifyForm(a) {
+  if (!canModifyAction(S.me, a) || !S.rules.length) return "";
+  const rules = S.rules.slice().sort((x, y) => y.points - x.points);
+  return '<details class="disclosure action-edit" data-details-key="edit-action-' + a.id + '">' +
+    '<summary>Modifica azione</summary><div class="disclosure-body">' +
+    '<form data-form="update-action" data-id="' + a.id + '">' +
+    '<label style="margin-top:0">Regola</label><select name="ruleId" required>' +
+    rules.map((r) => '<option value="' + r.id + '"' +
+      (r.id === a.ruleId ? " selected" : "") + ">" + esc(r.title) +
+      " (" + fmtPoints(r.points) + " punti)</option>").join("") + "</select>" +
+    '<label>Nota</label><input name="note" maxlength="240" value="' + esc(a.note || "") + '">' +
+    '<div class="actions-row"><button type="submit" class="small-btn">Salva modifica</button></div>' +
+    "</form></div></details>";
+}
 function actionRow(a, showDelete) {
   const target = userById(a.targetId);
   const isDuplicate = a.status === "duplicate";
@@ -2503,7 +2610,7 @@ function actionRow(a, showDelete) {
     (isDuplicate ? '<span class="points-pill duplicate">0 punti</span>' : pointsPill(a.points)) +
     (showDelete && canDeleteAction(S.me, a)
       ? '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>'
-      : "") + "</div>";
+      : "") + actionModifyForm(a) + "</div>";
 }
 function personeView() {
   const points = computePoints(S.users, S.actions);
@@ -2551,9 +2658,12 @@ function aggiungiAzioneView() {
   const target = userById(actionTargetId);
   let html = backButton("persone", "Persone");
   const isSelf = !!(target && S.me && target.id === S.me.id);
+  const direct = !!(target && canDirectAddAction(S.me, target));
   html += screenHead("azioni", "Aggiungi azione", isSelf
-    ? "Puoi segnalarla anche per te: un rappresentante dovrà approvarla prima dei punti."
-    : "Scegli cosa ha fatto. Un rappresentante approverà prima dei punti.");
+    ? "Puoi segnalarla anche per te: deve approvarla l'altro rappresentante prima dei punti."
+    : direct
+      ? "Sei un rappresentante: l'azione viene aggiunta subito, senza aspettare l'altro rappresentante."
+      : "Scegli cosa ha fatto. Un rappresentante approverà prima dei punti.");
   if (!target || target.status !== "approved" || target.role !== "student") {
     return html + '<section class="card"><div class="empty">Questa persona non è più disponibile. ' +
       'Torna in Persone e scegli un compagno.</div></section>';
@@ -2693,11 +2803,50 @@ function altroView() {
         ? row("gestione", "Gestione classe", "Account degli altri: approvazioni, azioni e account finti.",
             (pending.registrations + pending.actions) || "")
         : "") +
+      row("app", "App",
+        "Scarica l'app Android o installala su iPhone e iPad.",
+        isNewerAppVersion(latestAppVersion) ? "Nuova" : "") +
       tutorialRow +
-      iosInstallRow() +
       "</div>";
   }
   html += '<p class="credit">Ideata e creata da Simone Rusticali</p>';
+  return html;
+}
+function appDownloadsView() {
+  if (!canSeeAppDownloads(S.me)) {
+    return screenHead("app", "App", "Questa sezione è solo per gli studenti.") +
+      '<section class="card"><div class="empty">Non disponibile per il professore.</div></section>';
+  }
+  const update = isNewerAppVersion(latestAppVersion);
+  let html = screenHead("app", "App",
+    "Scarica Classe 1B sul telefono. Versione attuale: " + APP_VERSION_LABEL + ".");
+  if (update) {
+    html += '<section class="card"><div class="warning-box" style="margin:0">' +
+      "<strong>Nuova versione da aggiornare.</strong><br>" +
+      "È uscita la v" + latestAppVersion + ". Tocca Aggiorna ora, oppure scarica di nuovo l'app Android." +
+      '<div class="actions-row"><button type="button" data-action="update-app">Aggiorna ora</button></div>' +
+      "</div></section>";
+  }
+  html += '<section class="card"><h2>Android</h2>' +
+    '<p class="muted">Scarica il file dell\'app e installalo sul telefono. ' +
+    "Dentro trovi sempre la versione aggiornata del sito, con lo stesso account e gli stessi punti.</p>" +
+    '<div class="actions-row"><a class="button-link" href="' + ANDROID_APK_URL +
+    '" download="classe-1b-punti.apk">Scarica per Android</a></div>' +
+    '<p class="help">Se Android chiede il permesso per installare app scaricate, concedilo solo per questo file.</p></section>';
+  html += '<section class="card"><h2>iPhone e iPad</h2>' +
+    '<p class="muted">Su Apple non c\'è un file da scaricare: l\'app si installa gratis da Safari e resta nella schermata Home.</p>' +
+    '<ol class="install-steps">' +
+    "<li>Apri questa pagina in <strong>Safari</strong>.</li>" +
+    "<li>Tocca <strong>Condividi</strong> in basso.</li>" +
+    "<li>Scegli <strong>Aggiungi alla schermata Home</strong>.</li>" +
+    "<li>Tocca <strong>Aggiungi</strong>.</li></ol>" +
+    (shouldShowIOSInstall()
+      ? '<div class="actions-row"><button type="button" data-action="install-ios">Installa su iPhone</button></div>'
+      : "") +
+    "</section>";
+  html += '<section class="card"><h2>Aggiornamenti</h2>' +
+    '<p class="muted">Quando esce una nuova versione, qui e in Altro compare l\'avviso ' +
+    "<strong>Nuova versione da aggiornare</strong>. Chiudi e riapri l'app, oppure tocca Aggiorna ora.</p></section>";
   return html;
 }
 function rankRow(rank, mainHtml, pill) {
@@ -2848,6 +2997,7 @@ function pendingActionsCard() {
             (a.note ? '<div class="row-sub wrap-sub">Nota: ' + esc(a.note) + "</div>" : "") +
             '<div class="inline-actions"><button type="button" class="danger small-btn" ' +
             'data-action="delete-action" data-id="' + a.id + '">Togli segnalazione</button></div>' +
+            actionModifyForm(a) +
             "</div>").join("") + "</div>" +
           warning + ownMessage +
           (ownReport ? "" :
@@ -2871,7 +3021,7 @@ function pendingActionsCard() {
           '<button type="button" class="small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="approved">Approva</button>' +
           '<button type="button" class="danger small-btn" data-action="decide-action" data-id="' + a.id + '" data-decision="rejected">Rifiuta</button>') +
         '<button type="button" class="danger small-btn" data-action="delete-action" data-id="' + a.id + '">Togli azione</button>' +
-        "</div></div>";
+        "</div>" + actionModifyForm(a) + "</div>";
     }).join("") + "</div>";
   }
   return html + "</section>";
@@ -3839,7 +3989,7 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
-      "toggle-rule-edit", "cancel-rule-edit", "toggle-password"];
+      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -3875,6 +4025,9 @@ function bindEvents() {
       }
       else if (action === "install-ios") {
         iosInstallDialog();
+      }
+      else if (action === "update-app") {
+        window.location.reload();
       }
       else if (action === "seed-rules") {
         seedingRulesFor = "";
@@ -4215,9 +4368,19 @@ function bindEvents() {
         clearFormDraft("update-announcement", form.dataset.id,
           "edit-announcement-" + form.dataset.id);
         render();
+      } else if (kind === "update-action") {
+        await run(() => store.updateAction(form.dataset.id, data.get("ruleId"), data.get("note")),
+          "Azione modificata.");
+        clearFormDraft("update-action", form.dataset.id, "edit-action-" + form.dataset.id);
+        render();
       } else if (kind === "report-action") {
+        const target = userById(data.get("targetId"));
+        const direct = canDirectAddAction(S.me, target);
+        const selfReport = !!(target && S.me && target.id === S.me.id);
         await run(() => store.reportAction(data.get("targetId"), data.get("ruleId"), data.get("note")),
-          "Azione inviata: un rappresentante deve approvarla.");
+          direct ? "Azione aggiunta subito."
+            : selfReport ? "Azione inviata: deve approvarla l'altro rappresentante."
+            : "Azione inviata: un rappresentante deve approvarla.");
         clearFormDraft("report-action", "", "");
         currentView = "persone";
         render();
@@ -4280,6 +4443,24 @@ function registerServiceWorker() {
     });
   } catch (e) {}
 }
+async function checkAppVersion() {
+  try {
+    if (typeof fetch === "undefined") return;
+    const response = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    const latest = Number(data && data.version) || APP_VERSION;
+    if (latest !== latestAppVersion) {
+      latestAppVersion = latest;
+      if (S && canSeeAppDownloads(S.me) && isNewerAppVersion(latest) &&
+          updateNoticeShownFor !== latest) {
+        updateNoticeShownFor = latest;
+        showToast("App", "Nuova versione da aggiornare: apri Altro, poi App.");
+      }
+      if (S && S.me) render();
+    }
+  } catch (e) {}
+}
 function initApp() {
   installZoomLock();
   registerServiceWorker();
@@ -4303,6 +4484,8 @@ function initApp() {
     checkNewNotifications();
     render();
   });
+  checkAppVersion();
+  setInterval(checkAppVersion, 300000);
   setInterval(() => { if (store && S && S.me) store.heartbeat(); }, 20000);
   setInterval(() => {
     if (S && S.me && S.me.status === "approved" && currentView === "persone") render();
@@ -4318,7 +4501,7 @@ function initApp() {
     }, 800);
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && store && S && S.me) store.heartbeat();
+    if (!document.hidden && store && S && S.me) { store.heartbeat(); checkAppVersion(); }
   });
 }
 if (typeof document !== "undefined") {
@@ -4337,6 +4520,8 @@ if (typeof module !== "undefined" && module.exports) {
     canWriteAnnouncements, sortAnnouncements, announcementNotificationText,
     canSeeOnlineStatus, comparePeopleBySurname, sortPeopleForViewer,
     presenceLastSeen, isUserOnline,
+    APP_VERSION, canDirectAddAction, actionInitialStatus, canModifyAction,
+    canSeeAppDownloads, isNewerAppVersion,
     captureFormState, restoreFormState, clearFormDraft, formDrafts, detailsOpenState,
     friendlyError, registrationError, validateNewPassword, isPasswordField,
     passwordFieldHtml, togglePasswordVisibility, hidePasswordFields,

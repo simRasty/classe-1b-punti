@@ -22,9 +22,11 @@ rules_version = '2';
 // - Un'azione sbagliata la tolgono i rappresentanti (anche approvata,
 //   i punti spariscono) oppure lo studente che l'ha segnalata, solo
 //   finche' e' ancora in attesa.
-// - Le azioni si aggiungono dalla lista Persone: le segnala qualsiasi
-//   studente approvato non silenziato, ma i punti contano solo dopo
-//   l'approvazione di un rappresentante.
+// - Le azioni si aggiungono dalla lista Persone, solo a studenti:
+//   mai al professore. Un rappresentante le aggiunge subito a un
+//   compagno; se le aggiunge a se stesso serve l'approvazione
+//   dell'altro rappresentante. I rappresentanti modificano ed
+//   eliminano le azioni direttamente.
 // - Solo Simone/amministratore elimina account finti o sbagliati
 //   (studenti, rappresentanti e professoressa), mai se stesso e mai
 //   l'amministratore. Nessuno elimina il proprio account approvato;
@@ -341,8 +343,22 @@ service cloud.firestore {
           'createdAt', 'decidedBy', 'decidedByName', 'decidedAt'
         ])
         && request.resource.data.reporterId == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.decidedBy == null
+        && (
+          (
+            request.resource.data.status == 'pending'
+            && request.resource.data.decidedBy == null
+            && request.resource.data.decidedAt == null
+          )
+          || (
+            // Rappresentante: azione subito approvata a un compagno,
+            // mai a se stesso e mai al professore (controllo sotto).
+            isRep()
+            && request.resource.data.targetId != request.auth.uid
+            && request.resource.data.status == 'approved'
+            && request.resource.data.decidedBy == request.auth.uid
+            && request.resource.data.decidedAt is int
+          )
+        )
         && request.resource.data.note is string
         && request.resource.data.note.size() < 300
         && request.resource.data.createdAt is int
@@ -358,13 +374,29 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.resource.data.targetId)).data.role == 'student';
       // Solo un rappresentante approva, rifiuta o segna come doppione,
       // una sola volta. Chi ha segnalato non puo' decidere la propria
-      // segnalazione: deve farlo un altro rappresentante.
-      allow update: if isRep()
-        && resource.data.status == 'pending'
-        && resource.data.reporterId != request.auth.uid
-        && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
-        && request.resource.data.status in ['approved', 'rejected', 'duplicate']
-        && request.resource.data.decidedBy == request.auth.uid;
+      // segnalazione: deve farlo un altro rappresentante. I
+      // rappresentanti possono anche modificare direttamente regola,
+      // punti e nota di un'azione in attesa o approvata.
+      allow update: if (
+          isRep()
+          && resource.data.status == 'pending'
+          && resource.data.reporterId != request.auth.uid
+          && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
+          && request.resource.data.status in ['approved', 'rejected', 'duplicate']
+          && request.resource.data.decidedBy == request.auth.uid
+        )
+        || (
+          isRep()
+          && resource.data.status in ['pending', 'approved']
+          && changedOnly(['ruleId', 'ruleTitle', 'points', 'note'])
+          && request.resource.data.note is string
+          && request.resource.data.note.size() < 300
+          && exists(/databases/$(database)/documents/rules/$(request.resource.data.ruleId))
+          && get(/databases/$(database)/documents/rules/$(request.resource.data.ruleId)).data.points
+               == request.resource.data.points
+          && get(/databases/$(database)/documents/rules/$(request.resource.data.ruleId)).data.title
+               == request.resource.data.ruleTitle
+        );
       // Togliere un'azione sbagliata: i rappresentanti sempre (anche
       // approvata: i punti spariscono); uno studente solo le proprie
       // segnalazioni ancora in attesa. La professoressa mai.
