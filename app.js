@@ -86,6 +86,44 @@ function cleanAnnouncementText(text) {
 function canSeeAnnouncements(user) {
   return !!(user && user.status === "approved" && user.role === "student");
 }
+function canSeeOnlineStatus(user) {
+  // Solo gli studenti vedono chi e' online, professoressa compresa.
+  // La professoressa non vede lo stato online di nessuno.
+  return !!(user && user.status === "approved" && user.role === "student");
+}
+function comparePeopleBySurname(a, b) {
+  const bySurname = String(a && a.lastName || "").localeCompare(
+    String(b && b.lastName || ""), "it", { sensitivity: "base" });
+  if (bySurname) return bySurname;
+  const byFirstName = String(a && a.firstName || "").localeCompare(
+    String(b && b.firstName || ""), "it", { sensitivity: "base" });
+  if (byFirstName) return byFirstName;
+  return fullName(a).localeCompare(fullName(b), "it", { sensitivity: "base" });
+}
+function sortPeopleForViewer(users, viewer) {
+  // Come il registro: cognome in ordine alfabetico. Il proprio profilo
+  // resta in alto solo nella propria schermata; gli altri lo vedono
+  // nella sua posizione normale per cognome.
+  return (users || []).slice().sort((a, b) => {
+    const aIsViewer = !!(viewer && a.id === viewer.id);
+    const bIsViewer = !!(viewer && b.id === viewer.id);
+    if (aIsViewer !== bIsViewer) return aIsViewer ? -1 : 1;
+    return comparePeopleBySurname(a, b);
+  });
+}
+function presenceLastSeen(user, presence) {
+  if (!user) return 0;
+  if (presence && Object.prototype.hasOwnProperty.call(presence, user.id)) {
+    const value = presence[user.id];
+    return Number(value && typeof value === "object" ? value.lastSeen : value) || 0;
+  }
+  // Compatibilita' breve con le versioni vecchie ancora aperte.
+  return Number(user.lastSeen) || 0;
+}
+function isUserOnline(user, presence, now) {
+  const lastSeen = presenceLastSeen(user, presence);
+  return !!lastSeen && ((now || Date.now()) - lastSeen < ONLINE_WINDOW_MS);
+}
 function canWriteAnnouncements(user) { return isRepUser(user); }
 function sortAnnouncements(announcements) {
   return (announcements || []).slice()
@@ -303,7 +341,7 @@ function rankGroups(groups, pointsMap) {
 function rankStudents(users, pointsMap) {
   return (users || []).filter((u) => u.role === "student" && u.status === "approved")
     .map((u) => ({ user: u, points: pointsMap[u.id] || 0 }))
-    .sort((a, b) => b.points - a.points || fullName(a.user).localeCompare(fullName(b.user), "it"));
+    .sort((a, b) => b.points - a.points || comparePeopleBySurname(a.user, b.user));
 }
 function groupOfUser(groups, userId) {
   return (groups || []).find((g) => (g.memberIds || []).includes(userId)) || null;
@@ -437,7 +475,8 @@ function emptyDemoData() {
     groups: [],
     notifications: [],
     requests: [],
-    announcements: []
+    announcements: [],
+    presence: {}
   };
 }
 
@@ -471,7 +510,8 @@ class LocalStore {
         groups: parsed.groups || [],
         notifications: parsed.notifications || [],
         requests: parsed.requests || [],
-        announcements: parsed.announcements || []
+        announcements: parsed.announcements || [],
+        presence: parsed.presence || {}
       };
     } catch (e) { return emptyDemoData(); }
   }
@@ -485,7 +525,8 @@ class LocalStore {
       rules: this.data.rules, actions: this.data.actions,
       groups: this.data.groups, notifications: this.data.notifications,
       requests: this.data.requests || [],
-      announcements: canSeeAnnouncements(me) ? (this.data.announcements || []) : []
+      announcements: canSeeAnnouncements(me) ? (this.data.announcements || []) : [],
+      presence: canSeeOnlineStatus(me) ? (this.data.presence || {}) : {}
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
@@ -512,10 +553,12 @@ class LocalStore {
       id: uid(), firstName, lastName, slug, role: isAdmin ? "student" : role,
       status: isAdmin ? "approved" : "pending",
       isAdmin, isClassRep: isAdmin, silenced: false,
-      photo: photo || "", createdAt: Date.now(), lastSeen: Date.now(),
+      photo: photo || "", createdAt: Date.now(), lastSeen: 0,
       salt, passwordHash: await hashPassword(password, salt)
     };
     this.data.users.push(user);
+    if (!this.data.presence) this.data.presence = {};
+    this.data.presence[user.id] = Date.now();
     if (!isAdmin) {
       this.notify("reps",
         fullName(user) + (role === "teacher" ? " si è registrato come professore/professoressa e aspetta l'approvazione di un rappresentante di classe."
@@ -532,7 +575,9 @@ class LocalStore {
     if (!user) throw new Error("Account non trovato. Controlla nome e cognome, oppure registrati.");
     const hash = await hashPassword(password, user.salt);
     if (hash !== user.passwordHash) throw new Error("Password sbagliata. Riprova.");
-    user.lastSeen = Date.now();
+    user.lastSeen = 0;
+    if (!this.data.presence) this.data.presence = {};
+    this.data.presence[user.id] = Date.now();
     this.sessionUserId = user.id;
     this.storage.setItem(SESSION_KEY, user.id);
     this.save(); this.emit();
@@ -540,7 +585,11 @@ class LocalStore {
   }
   async logout() {
     const me = this.data.users.find((u) => u.id === this.sessionUserId);
-    if (me) me.lastSeen = 0;
+    if (me) {
+      me.lastSeen = 0;
+      if (!this.data.presence) this.data.presence = {};
+      this.data.presence[me.id] = 0;
+    }
     this.sessionUserId = null;
     this.storage.removeItem(SESSION_KEY);
     this.save(); this.emit();
@@ -558,6 +607,7 @@ class LocalStore {
     this.save(); this.emit();
   }
   cleanupUserData(userId) {
+    if (this.data.presence) delete this.data.presence[userId];
     this.data.users = this.data.users.filter((u) => u.id !== userId);
     this.data.actions = this.data.actions.filter((a) => a.targetId !== userId && a.reporterId !== userId);
     this.data.notifications = this.data.notifications.filter((n) => n.createdBy !== userId && n.toUserId !== userId);
@@ -594,7 +644,9 @@ class LocalStore {
   async heartbeat() {
     const me = this.me();
     if (!me) return;
-    me.lastSeen = Date.now();
+    me.lastSeen = 0;
+    if (!this.data.presence) this.data.presence = {};
+    this.data.presence[me.id] = Date.now();
     this.save();
   }
   async updatePhoto(photo) {
@@ -980,7 +1032,8 @@ class FirebaseStore {
     this.requestsUnsub = null;
     this.requestsMode = "";
     this.announcementsUnsub = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [] };
+    this.presenceUnsub = null;
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], presence: {} };
     this.unsubscribers = [];
     firebase.initializeApp(config);
     this.auth = firebase.auth();
@@ -999,7 +1052,8 @@ class FirebaseStore {
       actions: this.collections.actions, groups: this.collections.groups,
       notifications: this.collections.notifications,
       requests: this.collections.requests || [],
-      announcements: canSeeAnnouncements(this.meDoc) ? (this.collections.announcements || []) : []
+      announcements: canSeeAnnouncements(this.meDoc) ? (this.collections.announcements || []) : [],
+      presence: canSeeOnlineStatus(this.meDoc) ? (this.collections.presence || {}) : {}
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
@@ -1011,6 +1065,8 @@ class FirebaseStore {
     this.requestsMode = "";
     if (this.announcementsUnsub) { try { this.announcementsUnsub(); } catch (e) {} }
     this.announcementsUnsub = null;
+    if (this.presenceUnsub) { try { this.presenceUnsub(); } catch (e) {} }
+    this.presenceUnsub = null;
   }
   onAuth(user) {
     this.readyFlag = true;
@@ -1019,7 +1075,7 @@ class FirebaseStore {
     this.subscribedAll = false;
     this.clearSubs();
     this.meDoc = null;
-    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [] };
+    this.collections = { users: [], rules: [], actions: [], groups: [], notifications: [], requests: [], announcements: [], presence: {} };
     if (!user) { this.emit(); return; }
     const unsubMe = this.db.collection("users").doc(user.uid).onSnapshot((doc) => {
       this.meDoc = doc.exists ? Object.assign({ id: doc.id }, doc.data()) : null;
@@ -1029,6 +1085,7 @@ class FirebaseStore {
         // la lettura delle richieste passa da "solo le mie" a "tutte" o viceversa.
         this.subscribeRequests();
         this.subscribeAnnouncements();
+        this.subscribePresence();
       }
       this.emit();
     }, () => this.emit());
@@ -1067,11 +1124,30 @@ class FirebaseStore {
       this.emit();
     }, () => {});
   }
+  subscribePresence() {
+    // Solo studenti: la professoressa non si iscrive nemmeno alla
+    // presenza online, e le regole Firestore le negano la lettura.
+    // Gli studenti invece vedono anche se la professoressa e' online.
+    if (!canSeeOnlineStatus(this.meDoc)) {
+      if (this.presenceUnsub) { try { this.presenceUnsub(); } catch (e) {} }
+      this.presenceUnsub = null;
+      this.collections.presence = {};
+      return;
+    }
+    if (this.presenceUnsub) return;
+    this.presenceUnsub = this.db.collection("presence").onSnapshot((snap) => {
+      const presence = {};
+      snap.docs.forEach((d) => { presence[d.id] = Number(d.data().lastSeen) || 0; });
+      this.collections.presence = presence;
+      this.emit();
+    }, () => {});
+  }
   subscribeAll() {
     if (this.subscribedAll) return;
     this.subscribedAll = true;
     this.subscribeRequests();
     this.subscribeAnnouncements();
+    this.subscribePresence();
     ["users", "rules", "actions", "groups", "notifications"].forEach((name) => {
       const unsub = this.db.collection(name).onSnapshot((snap) => {
         this.collections[name] = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
@@ -1104,7 +1180,7 @@ class FirebaseStore {
       status: isAdmin ? "approved" : "pending",
       isAdmin, isClassRep: isAdmin, silenced: false,
       photo: photo && photo.length < 90000 ? photo : "",
-      createdAt: Date.now(), lastSeen: Date.now()
+      createdAt: Date.now(), lastSeen: 0
     };
     await this.db.collection("users").doc(uid).set(userDoc);
     await this.db.collection("usernames").doc(slug).set({ uid, email });
@@ -1277,7 +1353,11 @@ class FirebaseStore {
           .set({ uid: cred.user.uid, email: data.email || email }).catch(() => {});
       }
       if (data.isAdmin) await this.ensureAdminMeta(cred.user.uid).catch(() => {});
-      await this.db.collection("users").doc(cred.user.uid).update({ lastSeen: Date.now() }).catch(() => {});
+      await this.db.collection("users").doc(cred.user.uid).update({ lastSeen: 0 }).catch(() => {});
+      if (data.status === "approved") {
+        await this.db.collection("presence").doc(cred.user.uid)
+          .set({ lastSeen: Date.now() }).catch(() => {});
+      }
       return cred.user;
     } catch (e) {
       if (e && /account non esiste|Accesso non riuscito/.test(e.message || "")) throw e;
@@ -1289,6 +1369,8 @@ class FirebaseStore {
   }
   async logout() {
     if (this.authUser) {
+      await this.db.collection("presence").doc(this.authUser.uid)
+        .set({ lastSeen: 0 }).catch(() => {});
       await this.db.collection("users").doc(this.authUser.uid).update({ lastSeen: 0 }).catch(() => {});
     }
     this.subscribedAll = false;
@@ -1324,6 +1406,7 @@ class FirebaseStore {
     (this.collections.announcements || [])
       .filter((a) => a.authorId === userId)
       .forEach((a) => ops.push((batch) => batch.delete(this.db.collection("announcements").doc(a.id))));
+    ops.push((batch) => batch.delete(this.db.collection("presence").doc(userId)));
     this.collections.groups
       .filter((g) => (g.memberIds || []).includes(userId) || g.leaderId === userId)
       .forEach((g) => ops.push((batch) => batch.update(this.db.collection("groups").doc(g.id), {
@@ -1397,8 +1480,9 @@ class FirebaseStore {
     return true;
   }
   async heartbeat() {
-    if (!this.authUser || !this.meDoc) return;
-    await this.db.collection("users").doc(this.authUser.uid).update({ lastSeen: Date.now() }).catch(() => {});
+    if (!this.authUser || !this.meDoc || this.meDoc.status !== "approved") return;
+    await this.db.collection("presence").doc(this.authUser.uid)
+      .set({ lastSeen: Date.now() }).catch(() => {});
   }
   async updatePhoto(photo) {
     const me = this.requireMe();
@@ -1945,12 +2029,14 @@ function hidePasswordFields(root) {
   });
 }
 function avatarHtml(user, sizeClass, showOnline) {
-  const online = user && user.lastSeen && (Date.now() - user.lastSeen < ONLINE_WINDOW_MS);
+  const viewer = typeof S !== "undefined" && S ? S.me : null;
+  const canShowOnline = !!(showOnline && canSeeOnlineStatus(viewer));
+  const online = canShowOnline && isUserOnline(user, S.presence);
   const inner = user && user.photo
     ? '<img src="' + esc(user.photo) + '" alt="">'
     : esc(initials(user));
   return '<span class="avatar ' + (sizeClass || "") + '">' + inner +
-    (showOnline ? '<span class="online-dot' + (online ? "" : " off") + '"></span>' : "") + "</span>";
+    (canShowOnline ? '<span class="online-dot' + (online ? "" : " off") + '"></span>' : "") + "</span>";
 }
 function roleLabel(user) {
   if (!user) return "";
@@ -1977,7 +2063,7 @@ function pointsPill(n) {
 function userById(id) { return (S.users || []).find((u) => u.id === id) || null; }
 function approvedStudents() {
   return S.users.filter((u) => u.role === "student" && u.status === "approved")
-    .sort((a, b) => fullName(a).localeCompare(fullName(b), "it"));
+    .sort(comparePeopleBySurname);
 }
 function unreadCount() {
   if (!S.me) return 0;
@@ -2237,7 +2323,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=19" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=20" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2327,7 +2413,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=19" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=20" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2423,15 +2509,12 @@ function personeView() {
   const points = computePoints(S.users, S.actions);
   const now = Date.now();
   const filter = peopleFilter.trim().toLowerCase();
-  const people = S.users.filter((u) => u.status === "approved")
-    .filter((u) => !filter || fullName(u).toLowerCase().includes(filter))
-    .sort((a, b) => {
-      const ao = now - (a.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
-      const bo = now - (b.lastSeen || 0) < ONLINE_WINDOW_MS ? 0 : 1;
-      return ao - bo || fullName(a).localeCompare(fullName(b), "it");
-    });
+  const people = sortPeopleForViewer(
+    S.users.filter((u) => u.status === "approved")
+      .filter((u) => !filter || fullName(u).toLowerCase().includes(filter)),
+    S.me);
   const onlineCount = S.users.filter((u) => u.status === "approved" &&
-    now - (u.lastSeen || 0) < ONLINE_WINDOW_MS).length;
+    isUserOnline(u, S.presence, now)).length;
   let html = screenHead("persone", "Persone",
     onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.") +
     " Tocca + Azione a fianco di un compagno o di te stesso.");
@@ -2442,13 +2525,16 @@ function personeView() {
     html += '<div class="empty">Nessuna persona trovata.</div>';
   } else {
     html += '<div class="list">' + people.map((u) => {
-      const online = now - (u.lastSeen || 0) < ONLINE_WINDOW_MS;
+      const online = isUserOnline(u, S.presence, now);
       const g = groupOfUser(S.groups, u.id);
       const canAdd = u.role === "student";
+      const isMe = u.id === S.me.id;
       const sub = [online ? "Online ora" : "Non online", roleLabel(u),
         g ? g.name : ""].filter(Boolean).join(" · ");
       return '<div class="row-item person-row">' + avatarHtml(u, "small-av", true) +
-        '<div class="row-main">' + nameTitle(u, false) +
+        '<div class="row-main"><div class="row-title"><span class="name-text">' +
+        esc(fullName(u)) + "</span>" +
+        (isMe ? '<span class="tag blue">Tu</span>' : "") + "</div>" +
         '<div class="row-sub">' + esc(sub) + "</div></div>" +
         (u.role === "student" ? pointsPill(points[u.id] || 0) : "") +
         (canAdd ? '<button type="button" class="add-action-btn" data-action="add-action" data-id="' + u.id + '">+ Azione</button>' : "") +
@@ -2842,7 +2928,7 @@ function gruppiView() {
   html += ranking.map((r, i) => {
     const g = r.group;
     const leader = userById(g.leaderId);
-    const members = (g.memberIds || []).map(userById).filter(Boolean);
+    const members = (g.memberIds || []).map(userById).filter(Boolean).sort(comparePeopleBySurname);
     let card = '<section class="card"><div class="section-title"><h2>' + (i + 1) + "° — " + esc(g.name) + "</h2>" +
       pointsPill(r.points) + "</div>" +
       '<p class="muted small">Rappresentante del gruppo: <strong>' +
@@ -3025,8 +3111,7 @@ function accountControls(u) {
 function gestioneView() {
   const pendingUsers = S.users.filter((u) => u.status === "pending")
     .sort((a, b) => a.createdAt - b.createdAt);
-  const accounts = S.users.slice().sort((a, b) =>
-    fullName(a).localeCompare(fullName(b), "it"));
+  const accounts = S.users.slice().sort(comparePeopleBySurname);
   let html = screenHead("gestione", "Gestione classe",
     "Qui gestisci gli account degli altri: approvazioni e azioni. Solo l'amministratore elimina account.");
   html += '<section class="card"><h2>Registrazioni da approvare (' + pendingUsers.length + ")</h2>";
@@ -4250,6 +4335,8 @@ if (typeof module !== "undefined" && module.exports) {
     canManageClassContent, canDeleteAction, actionDeletedNotification,
     ANNOUNCEMENT_TEXT_MAX, cleanAnnouncementText, canSeeAnnouncements,
     canWriteAnnouncements, sortAnnouncements, announcementNotificationText,
+    canSeeOnlineStatus, comparePeopleBySurname, sortPeopleForViewer,
+    presenceLastSeen, isUserOnline,
     captureFormState, restoreFormState, clearFormDraft, formDrafts, detailsOpenState,
     friendlyError, registrationError, validateNewPassword, isPasswordField,
     passwordFieldHtml, togglePasswordVisibility, hidePasswordFields,

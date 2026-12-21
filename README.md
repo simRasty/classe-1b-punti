@@ -300,6 +300,14 @@ cambia scrivendo solo la nuova due volte (minimo 6 caratteri), senza
 password vecchia. Se Firebase richiede un accesso recente, l'app lo
 spiega e chiede di rientrare prima di riprovare.
 
+Aggiornamento v20: in Persone l'ordine e' alfabetico per cognome,
+come il registro elettronico; il proprio profilo resta in alto solo
+nella propria schermata. La presenza online sta in una raccolta
+separata leggibile solo dagli studenti: gli studenti vedono anche se
+la professoressa e' online, la professoressa non vede lo stato online
+di nessuno. Le regole Firestore vanno ripubblicate per la raccolta
+presence.
+
 Aggiornamento v19: zoom bloccato (niente ingrandire/rimpicciolire con
 pinch, doppio tocco, gesture Safari o rotella con Ctrl; scroll, tocchi,
 form e foto restano normali) ed eliminazione account solo per

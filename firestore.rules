@@ -15,6 +15,10 @@ rules_version = '2';
 //   vale per le azioni future: quelle gia' approvate conservano i punti.
 // - Comunicazioni in Home: le scrivono i rappresentanti, le leggono
 //   solo gli studenti approvati; la professoressa non le legge.
+// - Presenza online in una raccolta separata: la leggono solo gli
+//   studenti approvati, cosi' vedono anche se la professoressa e'
+//   online; la professoressa scrive la propria presenza ma non puo'
+//   leggere quella di nessuno.
 // - Un'azione sbagliata la tolgono i rappresentanti (anche approvata,
 //   i punti spariscono) oppure lo studente che l'ha segnalata, solo
 //   finche' e' ancora in attesa.
@@ -231,7 +235,8 @@ service cloud.firestore {
         );
 
       allow update: if
-        // Ognuno aggiorna solo la propria foto e la propria presenza online.
+        // Ognuno aggiorna solo la propria foto; lastSeen resta solo per
+        // azzerare il vecchio campo, la presenza vera sta in presence.
         (
           signedIn() && request.auth.uid == userId
           && changedOnly(['photo', 'lastSeen'])
@@ -280,6 +285,20 @@ service cloud.firestore {
         || (request.auth.uid == userId
           && resource.data.isAdmin == false
           && resource.data.status == 'pending');
+    }
+
+    // Presenza online separata dai profili: gli studenti approvati la
+    // leggono tutta, professoressa compresa; la professoressa puo'
+    // scrivere solo la propria e non puo' leggere quella degli altri.
+    match /presence/{userId} {
+      allow get, list: if isApprovedStudent();
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && isApproved()
+        && request.resource.data.keys().hasOnly(['lastSeen'])
+        && request.resource.data.lastSeen is int;
+      allow delete: if (signedIn() && request.auth.uid == userId)
+        || canDeleteAccount(userId);
     }
 
     match /rules/{ruleId} {
