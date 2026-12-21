@@ -9,10 +9,9 @@ const ADMIN_SLUG = "simone.rusticali";
 const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
-const NOTIFICATIONS_KEY = "classe1b_notifications_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 29;
-const APP_VERSION_LABEL = "v29";
+const APP_VERSION = 30;
+const APP_VERSION_LABEL = "v30";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -466,122 +465,6 @@ function makeSalt() {
 }
 
 /* ---------------- Suoni (WebAudio) ---------------- */
-function androidNotificationBridge() {
-  try {
-    return typeof window !== "undefined" && window.Classe1BAndroid &&
-      typeof window.Classe1BAndroid.notify === "function" ? window.Classe1BAndroid : null;
-  } catch (e) { return null; }
-}
-function notificationPermissionState() {
-  const bridge = androidNotificationBridge();
-  if (bridge && typeof bridge.notificationPermission === "function") {
-    try { return String(bridge.notificationPermission() || "default"); } catch (e) {}
-  }
-  if (typeof Notification !== "undefined") return Notification.permission;
-  return "unsupported";
-}
-function notificationsEnabled() {
-  try {
-    const saved = localStorage.getItem(NOTIFICATIONS_KEY);
-    if (saved === "1") return notificationPermissionState() === "granted";
-    if (saved === "0") return false;
-  } catch (e) {}
-  return notificationPermissionState() === "granted";
-}
-function setNotificationsEnabled(enabled) {
-  try { localStorage.setItem(NOTIFICATIONS_KEY, enabled ? "1" : "0"); } catch (e) {}
-}
-function currentPushToken() {
-  const bridge = androidNotificationBridge();
-  if (bridge && typeof bridge.getPushToken === "function") {
-    try {
-      const token = String(bridge.getPushToken() || "");
-      if (token) { try { localStorage.setItem("classe1b_push_token", token); } catch (e) {} return token; }
-    } catch (e) {}
-  }
-  try { return localStorage.getItem("classe1b_push_token") || ""; } catch (e) { return ""; }
-}
-async function syncPushToken() {
-  if (!S || !S.me || S.me.status !== "approved" || !store || !store.savePushToken) return;
-  const token = currentPushToken();
-  if (!token) return;
-  try { await store.savePushToken(token, notificationsEnabled()); } catch (e) {}
-}
-function notificationSettingsCard() {
-  const enabled = notificationsEnabled();
-  const permission = notificationPermissionState();
-  const unsupported = permission === "unsupported";
-  const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
-  const status = enabled ? "Attive" : permission === "denied" ? "Bloccate" :
-    unsupported ? "Serve app aggiornata" : "Disattivate";
-  const mainText = enabled ? "Notifiche attive" :
-    unsupported ? (isAndroid ? "Installa la nuova app Android" : "Installa l'app nella schermata Home") :
-    "Attiva le notifiche";
-  const subText = enabled ? "Tocca l'interruttore per disattivarle." :
-    unsupported ? (isAndroid
-      ? "Scaricarla non basta: apri il file scaricato e tocca Installa/Aggiorna. Poi apri la nuova app: le notifiche arrivano anche a app chiusa, come WhatsApp."
-      : "Da questa schermata il telefono non puo' mandarle. Installa l'app da Safari, poi torna qui.") :
-    "Tocca l'interruttore e consenti quando il telefono lo chiede.";
-  const toggle = unsupported && isAndroid
-    ? '<a class="notification-toggle unsupported" href="' + ANDROID_APK_URL + '" download="classe-1b-punti.apk">' +
-      '<span class="notification-bell" aria-hidden="true">' + ICONS.notifiche + "</span>" +
-      '<span class="notification-toggle-text"><strong>' + mainText + "</strong><small>" + subText + "</small></span>" +
-      '<span class="chev" aria-hidden="true">›</span></a>'
-    : '<button type="button" class="notification-toggle ' + (enabled ? "on" : "off") +
-      '" data-action="toggle-notifications" aria-pressed="' + (enabled ? "true" : "false") + '">' +
-      '<span class="notification-bell" aria-hidden="true">' + ICONS.notifiche + "</span>" +
-      '<span class="notification-toggle-text"><strong>' + mainText + "</strong><small>" + subText + "</small></span>" +
-      '<span class="notification-switch" aria-hidden="true"><span></span></span></button>';
-  return '<section class="card notification-settings"><div class="notification-settings-head">' +
-    '<div class="row-main"><h2 style="margin:0">Notifiche sul telefono</h2>' +
-    '<p class="muted small" style="margin:4px 0 0">Azioni, approvazioni, comunicazioni e messaggi dei gruppi.</p></div>' +
-    '<span class="tag ' + (enabled ? "green" : "red") + '">' + status + "</span></div>" + toggle +
-    (enabled ? '<div class="actions-row"><button type="button" class="secondary" data-action="test-notification">Mandami una notifica di prova</button></div>' : "") +
-    (permission === "denied" ? '<p class="help">Il telefono le ha bloccate: apri le impostazioni del telefono, cerca Classe 1B o il browser e consenti le notifiche. Poi torna qui e attiva l\'interruttore.</p>' : "") +
-    "</section>";
-}
-async function sendDeviceNotification(title, body, force) {
-  if (!notificationsEnabled()) return false;
-  if (!force && typeof document !== "undefined" && !document.hidden) return false;
-  const bridge = androidNotificationBridge();
-  if (bridge) {
-    try { bridge.notify(String(title || "Classe 1B"), String(body || "")); return true; } catch (e) {}
-  }
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
-  const options = { body: String(body || ""), icon: "icon-192.png", badge: "icon-192.png",
-    tag: "classe-1b", renotify: true, data: { url: "./" } };
-  try {
-    if ("serviceWorker" in navigator) {
-      const registration = await navigator.serviceWorker.ready;
-      await registration.showNotification(String(title || "Classe 1B"), options);
-      return true;
-    }
-  } catch (e) {}
-  try { new Notification(String(title || "Classe 1B"), options); return true; } catch (e) { return false; }
-}
-if (typeof window !== "undefined") {
-  window.__classe1bNotificationPermission = function (permission) {
-    if (permission === "granted") {
-      setNotificationsEnabled(true);
-      syncPushToken();
-      sendDeviceNotification("Classe 1B", "Notifiche attive. Le riceverai anche fuori dall'app.", true);
-      showToast("Notifiche", "Notifiche attive.");
-    } else {
-      setNotificationsEnabled(false);
-      syncPushToken();
-      showToast("Notifiche", "Permesso non concesso. Puoi riprovare dalle impostazioni notifiche.");
-    }
-    render(true);
-  };
-}
-if (typeof window !== "undefined") {
-  window.__classe1bPushToken = function (token) {
-    if (token) {
-      try { localStorage.setItem("classe1b_push_token", String(token)); } catch (e) {}
-      syncPushToken();
-    }
-  };
-}
 const Sound = {
   ctx: null,
   enabled: true,
@@ -688,7 +571,6 @@ class LocalStore {
     };
   }
   emit() { const s = this.state(); this.listeners.forEach((fn) => fn(s)); }
-  async savePushToken() {}
   notify(audience, text, createdBy, toUserId) {
     this.data.notifications.push({
       id: uid(), audience, text, createdBy, toUserId: toUserId || null,
@@ -1415,22 +1297,6 @@ class FirebaseStore {
   requireMe() {
     if (!this.authUser || !this.meDoc) throw new Error("Devi prima accedere.");
     return this.meDoc;
-  }
-  async savePushToken(token, enabled) {
-    const me = this.requireMe();
-    if (!token) return;
-    let deviceId = "";
-    try {
-      deviceId = localStorage.getItem("classe1b_device_id") || "";
-      if (!deviceId) {
-        deviceId = Math.random().toString(36).slice(2, 10);
-        localStorage.setItem("classe1b_device_id", deviceId);
-      }
-    } catch (e) { deviceId = "telefono"; }
-    await this.db.collection("pushTokens").doc(me.id + "_" + deviceId).set({
-      userId: me.id, token: String(token), platform: "android",
-      enabled: !!enabled, updatedAt: Date.now()
-    });
   }
   async notify(audience, text, createdBy, toUserId) {
     await this.db.collection("notifications").add({
@@ -2295,7 +2161,6 @@ const ICONS = {
   installa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M12 7v7M8.8 11.2 12 14.4l3.2-3.2M10.8 18.2h2.4"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
-ICONS["impostazioni-notifiche"] = ICONS.notifiche;
 
 let store = null;
 let S = null;
@@ -2627,7 +2492,7 @@ function render(force) {
       classifiche: classificheView, regolamento: regolamentoView, altro: altroView,
       cronologia: cronologiaView, gruppi: gruppiView, notifiche: notificheView,
       richieste: richiesteView,
-      gestione: gestioneView, profilo: profiloView, app: appDownloadsView, "impostazioni-notifiche": impostazioniNotificheView,
+      gestione: gestioneView, profilo: profiloView, app: appDownloadsView,
       "chat-gruppo": groupChatView, "modifica-azione": modificaAzioneView, "profilo-persona": profiloPersonaView
     };
     html = renderers[currentView]();
@@ -2644,7 +2509,7 @@ function render(force) {
       Math.abs(window.scrollY - formState.scrollY) > 2) {
     window.scrollTo(0, formState.scrollY);
   }
-  if ((currentView === "notifiche" || currentView === "impostazioni-notifiche") && S.me && S.me.status === "approved") {
+  if (currentView === "notifiche" && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
   }
   if (currentView === "chat-gruppo") {
@@ -2670,9 +2535,9 @@ function availableViews() {
   ];
 }
 function allowedViews() {
-  if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo", "impostazioni-notifiche"];
+  if (S.me.role === "teacher") return ["classifiche", "regolamento", "altro", "richieste", "profilo"];
   const views = ["home", "persone", "aggiungi-azione", "classifiche", "altro",
-    "regolamento", "cronologia", "gruppi", "chat-gruppo", "modifica-azione", "profilo-persona", "notifiche", "richieste", "profilo", "app", "impostazioni-notifiche"];
+    "regolamento", "cronologia", "gruppi", "chat-gruppo", "modifica-azione", "profilo-persona", "notifiche", "richieste", "profilo", "app"];
   if (isRepUser(S.me)) views.push("gestione");
   return views;
 }
@@ -2690,7 +2555,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=29" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=30" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2780,7 +2645,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=29" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=30" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -3136,20 +3001,18 @@ function altroView() {
     '<span class="m-desc">Una breve guida per capire come funziona l\'app.</span></span>' +
     '<span class="chev" aria-hidden="true">›</span></button>';
   let html = screenHead("altro", "Altro", "Le altre sezioni, in breve.");
-  const notificationRow = row("impostazioni-notifiche", "Notifiche",
-    notificationsEnabled() ? "Attive: impostazioni, prova ed elenco notifiche." : "Tocca per attivarle e vedere l'elenco.",
-    unreadCount() || "");
   if (S.me.role === "teacher") {
-    html += '<div class="menu-list">' + notificationRow +
+    html += '<div class="menu-list">' +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti") +
       iosInstallRow() +
       "</div>";
   } else {
-    html += '<div class="menu-list">' + notificationRow +
+    html += '<div class="menu-list">' +
       row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
       row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
       row("cronologia", "Cronologia", "Le azioni approvate, i punti e i doppioni senza punti.") +
+      row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti",
         pending.requests || "") +
@@ -3629,26 +3492,27 @@ function richiesteView() {
   html += "</section>";
   return html;
 }
-function notificationListCard() {
+function notificheView() {
   const list = S.notifications.filter((n) => notificationRelevant(n, S.me))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
-  return '<section class="card"><h2>Ultime notifiche</h2>' +
-    (list.length ? '<div class="list">' + list.map((n) => {
-      const unread = !(n.readBy || []).includes(S.me.id);
-      return '<div class="row-item"><div class="row-main"><div class="row-title wrap-title">' + esc(n.text) +
-        (unread ? ' <span class="tag red">Nuova</span>' : "") + "</div>" +
-        '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
-    }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>') + "</section>";
+  const canAsk = typeof Notification !== "undefined" && Notification.permission === "default";
+  let html = screenHead("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni, in tempo reale.");
+  if (canAsk) {
+    html += '<section class="card"><p class="muted">Vuoi riceverle anche fuori dall\'app?</p>' +
+      '<div class="actions-row"><button type="button" data-action="enable-notifications">' +
+      "Attiva le notifiche del dispositivo</button></div></section>";
+  } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    html += '<div class="ok-box">Notifiche del dispositivo attive.</div>';
+  }
+  html += '<section class="card">';
+  html += list.length ? '<div class="list">' + list.map((n) => {
+    const unread = !(n.readBy || []).includes(S.me.id);
+    return '<div class="row-item"><div class="row-main"><div class="row-title wrap-title">' + esc(n.text) +
+      (unread ? ' <span class="tag red">Nuova</span>' : "") + "</div>" +
+      '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
+  }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>';
+  return html + "</section>";
 }
-function impostazioniNotificheView() {
-  return backButton("altro", "Altro") +
-    screenHead("notifiche", "Notifiche", "Impostazioni ed elenco in un solo posto.") +
-    notificationSettingsCard() + notificationListCard() +
-    '<section class="card"><h2>Cosa ti arriva</h2>' +
-    '<p class="muted">Nuove azioni e approvazioni, comunicazioni dei rappresentanti, richieste e messaggi nelle chat dei tuoi gruppi.</p>' +
-    '<p class="help">Se chiudi completamente l\'app o il telefono la ferma per risparmiare batteria, la notifica può arrivare quando la riapri.</p></section>';
-}
-function notificheView() { return impostazioniNotificheView(); }
 function accountControls(u) {
   const controls = [];
   if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin && u.status === "approved") {
@@ -3747,7 +3611,8 @@ function profiloView() {
     '<section class="card"><h2>Suoni e notifiche</h2>' +
     '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
     (Sound.enabled ? "Disattiva suoni e vibrazioni" : "Attiva suoni e vibrazioni") + "</button>" +
-    '<button type="button" data-action="nav" data-view="impostazioni-notifiche">Notifiche</button>' +
+    (typeof Notification !== "undefined" && Notification.permission === "default"
+      ? '<button type="button" data-action="enable-notifications">Attiva notifiche dispositivo</button>' : "") +
     "</div></section>" +
     '<section class="card"><h2>Uscita</h2>' +
     '<p class="muted">Se esci, per rientrare servono nome, cognome e password.</p>' +
@@ -4351,7 +4216,6 @@ function checkNewNotifications() {
     lastMeId = S.me.id;
     seenNotificationIds = new Set(S.notifications.map((n) => n.id));
     seenGroupMessageIds = new Set((S.groupMessages || []).map((m) => m.id));
-    syncPushToken();
     return;
   }
   if (!seenGroupMessageIds) seenGroupMessageIds = new Set();
@@ -4367,8 +4231,6 @@ function checkNewNotifications() {
     if (!(currentView === "chat-gruppo" && selectedGroupId === latestMessage.groupId)) {
       const group = (S.groups || []).find((g) => g.id === latestMessage.groupId);
       showToast(group ? group.name : "Chat del gruppo",
-        latestMessage.authorName + ": " + latestMessage.text);
-      sendDeviceNotification(group ? group.name : "Chat del gruppo",
         latestMessage.authorName + ": " + latestMessage.text);
     }
   }
@@ -4390,7 +4252,9 @@ function checkNewNotifications() {
     : fresh.length + " nuove notifiche. Le trovi in Altro, poi Notifiche.";
   showToast("Classe 1B", text);
   Sound.notify();
-  sendDeviceNotification("Classe 1B", text);
+  if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+    try { new Notification("Classe 1B", { body: text }); } catch (e) {}
+  }
 }
 
 /* ---------------- Eventi ---------------- */
@@ -4414,7 +4278,7 @@ function bindEvents() {
     if (!btn) return;
     const action = btn.dataset.action;
     const id = btn.dataset.id;
-    const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound", "toggle-notifications", "test-notification",
+    const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
       "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat", "edit-action", "open-person", "view-photo", "close-photo"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
@@ -4710,38 +4574,16 @@ function bindEvents() {
         if (Sound.enabled) Sound.success();
         render();
       }
-      else if (action === "toggle-notifications") {
-        if (notificationsEnabled()) {
-          setNotificationsEnabled(false);
-          await syncPushToken();
-          showToast("Notifiche", "Notifiche disattivate. Le vedrai comunque dentro l'app.");
-          render(true);
+      else if (action === "enable-notifications") {
+        if (typeof Notification === "undefined") {
+          showToast("Notifiche", "Questo browser non supporta le notifiche del dispositivo. Le vedrai comunque qui nell'app.");
         } else {
-          const bridge = androidNotificationBridge();
-          if (bridge && typeof bridge.requestNotificationPermission === "function") {
-            bridge.requestNotificationPermission();
-          } else if (typeof Notification === "undefined") {
-            showToast("Notifiche", "Qui le notifiche del telefono non sono supportate. Su Android scarica l'app aggiornata; su iPhone installala nella schermata Home da Safari.");
-          } else if (Notification.permission === "denied") {
-            showToast("Notifiche", "Il telefono le ha bloccate: consentile nelle impostazioni del telefono o del browser, poi riprova.");
-          } else {
-            const permission = await Notification.requestPermission();
-            if (permission === "granted") {
-              setNotificationsEnabled(true);
-              await syncPushToken();
-              await sendDeviceNotification("Classe 1B", "Notifiche attive. Le riceverai anche fuori dall'app.", true);
-              showToast("Notifiche", "Notifiche attive.");
-            } else {
-              setNotificationsEnabled(false);
-              showToast("Notifiche", "Notifiche non attivate. Le vedrai comunque qui nell'app.");
-            }
-            render(true);
-          }
+          const permission = await Notification.requestPermission();
+          showToast("Notifiche", permission === "granted"
+            ? "Notifiche attive: le riceverai anche fuori dall'app."
+            : "Notifiche non attivate. Le vedrai comunque qui nell'app.");
+          render();
         }
-      }
-      else if (action === "test-notification") {
-        const sent = await sendDeviceNotification("Classe 1B", "Prova riuscita: le notifiche funzionano.", true);
-        showToast("Notifiche", sent ? "Notifica di prova mandata." : "Non sono riuscito a mandarla: controlla il permesso del telefono.");
       }
     } catch (e) { /* messaggio già mostrato */ }
     finally {

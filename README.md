@@ -370,3 +370,5 @@ app chiusa, con Firebase Cloud Messaging. Il telefono registra il
 proprio codice push in pushTokens solo se l'interruttore e' attivo;
 un sender privato manda le notifiche di azioni, approvazioni,
 comunicazioni, richieste e chat di gruppo.
+
+Aggiornamento v30: ripristino versione leggera prima delle notifiche push, su richiesta di Simone. Database, account, gruppi e regole classe invariati.
