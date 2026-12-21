@@ -11,8 +11,8 @@ const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const NOTIFICATIONS_KEY = "classe1b_notifications_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 26;
-const APP_VERSION_LABEL = "v26";
+const APP_VERSION = 27;
+const APP_VERSION_LABEL = "v27";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -494,16 +494,32 @@ function setNotificationsEnabled(enabled) {
 function notificationSettingsCard() {
   const enabled = notificationsEnabled();
   const permission = notificationPermissionState();
-  const status = enabled ? "Attive" : permission === "denied" ? "Bloccate dal telefono" :
-    permission === "unsupported" ? "Non supportate qui" : "Disattivate";
+  const unsupported = permission === "unsupported";
+  const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
+  const status = enabled ? "Attive" : permission === "denied" ? "Bloccate" :
+    unsupported ? "Serve app aggiornata" : "Disattivate";
+  const mainText = enabled ? "Notifiche attive" :
+    unsupported ? (isAndroid ? "Scarica la nuova app Android" : "Installa l'app nella schermata Home") :
+    "Attiva le notifiche";
+  const subText = enabled ? "Tocca l'interruttore per disattivarle." :
+    unsupported ? (isAndroid
+      ? "Stai usando la vecchia app: non puo' mandare notifiche del telefono. Installa la nuova, poi torna qui."
+      : "Da questa schermata il telefono non puo' mandarle. Installa l'app da Safari, poi torna qui.") :
+    "Tocca l'interruttore e consenti quando il telefono lo chiede.";
+  const toggle = unsupported && isAndroid
+    ? '<a class="notification-toggle unsupported" href="' + ANDROID_APK_URL + '" download="classe-1b-punti.apk">' +
+      '<span class="notification-bell" aria-hidden="true">' + ICONS.notifiche + "</span>" +
+      '<span class="notification-toggle-text"><strong>' + mainText + "</strong><small>" + subText + "</small></span>" +
+      '<span class="chev" aria-hidden="true">›</span></a>'
+    : '<button type="button" class="notification-toggle ' + (enabled ? "on" : "off") +
+      '" data-action="toggle-notifications" aria-pressed="' + (enabled ? "true" : "false") + '">' +
+      '<span class="notification-bell" aria-hidden="true">' + ICONS.notifiche + "</span>" +
+      '<span class="notification-toggle-text"><strong>' + mainText + "</strong><small>" + subText + "</small></span>" +
+      '<span class="notification-switch" aria-hidden="true"><span></span></span></button>';
   return '<section class="card notification-settings"><div class="notification-settings-head">' +
     '<div class="row-main"><h2 style="margin:0">Notifiche sul telefono</h2>' +
     '<p class="muted small" style="margin:4px 0 0">Azioni, approvazioni, comunicazioni e messaggi dei gruppi.</p></div>' +
-    '<span class="tag ' + (enabled ? "green" : "red") + '">' + status + "</span></div>" +
-    '<button type="button" class="notification-toggle ' + (enabled ? "on" : "off") +
-    '" data-action="toggle-notifications" aria-pressed="' + (enabled ? "true" : "false") + '">' +
-    '<span class="notification-switch" aria-hidden="true"><span></span></span>' +
-    '<span>' + (enabled ? "Notifiche attive: tocca per disattivarle" : "Tocca per attivare le notifiche") + "</span></button>" +
+    '<span class="tag ' + (enabled ? "green" : "red") + '">' + status + "</span></div>" + toggle +
     (enabled ? '<div class="actions-row"><button type="button" class="secondary" data-action="test-notification">Mandami una notifica di prova</button></div>' : "") +
     (permission === "denied" ? '<p class="help">Il telefono le ha bloccate: apri le impostazioni del telefono, cerca Classe 1B o il browser e consenti le notifiche. Poi torna qui e attiva l\'interruttore.</p>' : "") +
     "</section>";
@@ -2584,7 +2600,7 @@ function render(force) {
       Math.abs(window.scrollY - formState.scrollY) > 2) {
     window.scrollTo(0, formState.scrollY);
   }
-  if (currentView === "notifiche" && S.me && S.me.status === "approved") {
+  if ((currentView === "notifiche" || currentView === "impostazioni-notifiche") && S.me && S.me.status === "approved") {
     setTimeout(() => store.markNotificationsRead(), 600);
   }
   if (currentView === "chat-gruppo") {
@@ -2630,7 +2646,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=26" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=27" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2720,7 +2736,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=26" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=27" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -3076,8 +3092,9 @@ function altroView() {
     '<span class="m-desc">Una breve guida per capire come funziona l\'app.</span></span>' +
     '<span class="chev" aria-hidden="true">›</span></button>';
   let html = screenHead("altro", "Altro", "Le altre sezioni, in breve.");
-  const notificationRow = row("impostazioni-notifiche", "Impostazioni notifiche",
-    notificationsEnabled() ? "Attive: tocca per disattivarle o fare una prova." : "Disattivate: tocca per attivarle.");
+  const notificationRow = row("impostazioni-notifiche", "Notifiche",
+    notificationsEnabled() ? "Attive: impostazioni, prova ed elenco notifiche." : "Tocca per attivarle e vedere l'elenco.",
+    unreadCount() || "");
   if (S.me.role === "teacher") {
     html += '<div class="menu-list">' + notificationRow +
       row("richieste", "Domande e richieste",
@@ -3089,7 +3106,6 @@ function altroView() {
       row("regolamento", "Regole", "Cosa vale punti positivi e cosa negativi.") +
       row("gruppi", "Gruppi", "I gruppi della classe e i loro punti.") +
       row("cronologia", "Cronologia", "Le azioni approvate, i punti e i doppioni senza punti.") +
-      row("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni recenti.", unreadCount() || "") +
       row("richieste", "Domande e richieste",
         "Domande, idee e problemi con l'app: chiedi a Simone e ai rappresentanti",
         pending.requests || "") +
@@ -3569,28 +3585,26 @@ function richiesteView() {
   html += "</section>";
   return html;
 }
-function impostazioniNotificheView() {
-  return backButton("altro", "Altro") +
-    screenHead("notifiche", "Impostazioni notifiche", "Un solo interruttore, facile da trovare.") +
-    notificationSettingsCard() +
-    '<section class="card"><h2>Cosa ti arriva</h2>' +
-    '<p class="muted">Nuove azioni e approvazioni, comunicazioni dei rappresentanti, richieste e messaggi nelle chat dei tuoi gruppi.</p>' +
-    '<p class="help">Su Android usa l\'app aggiornata e consenti le notifiche quando il telefono lo chiede. Su iPhone installa prima l\'app nella schermata Home da Safari. Se chiudi completamente l\'app o il telefono la ferma per risparmiare batteria, la notifica può arrivare quando la riapri.</p></section>';
-}
-function notificheView() {
+function notificationListCard() {
   const list = S.notifications.filter((n) => notificationRelevant(n, S.me))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
-  let html = screenHead("notifiche", "Notifiche", "Registrazioni, azioni e approvazioni, in tempo reale.") +
-    notificationSettingsCard();
-  html += '<section class="card">';
-  html += list.length ? '<div class="list">' + list.map((n) => {
-    const unread = !(n.readBy || []).includes(S.me.id);
-    return '<div class="row-item"><div class="row-main"><div class="row-title wrap-title">' + esc(n.text) +
-      (unread ? ' <span class="tag red">Nuova</span>' : "") + "</div>" +
-      '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
-  }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>';
-  return html + "</section>";
+  return '<section class="card"><h2>Ultime notifiche</h2>' +
+    (list.length ? '<div class="list">' + list.map((n) => {
+      const unread = !(n.readBy || []).includes(S.me.id);
+      return '<div class="row-item"><div class="row-main"><div class="row-title wrap-title">' + esc(n.text) +
+        (unread ? ' <span class="tag red">Nuova</span>' : "") + "</div>" +
+        '<div class="row-sub">' + fmtDate(n.createdAt) + "</div></div></div>";
+    }).join("") + "</div>" : '<div class="empty">Nessuna notifica per ora.</div>') + "</section>";
 }
+function impostazioniNotificheView() {
+  return backButton("altro", "Altro") +
+    screenHead("notifiche", "Notifiche", "Impostazioni ed elenco in un solo posto.") +
+    notificationSettingsCard() + notificationListCard() +
+    '<section class="card"><h2>Cosa ti arriva</h2>' +
+    '<p class="muted">Nuove azioni e approvazioni, comunicazioni dei rappresentanti, richieste e messaggi nelle chat dei tuoi gruppi.</p>' +
+    '<p class="help">Se chiudi completamente l\'app o il telefono la ferma per risparmiare batteria, la notifica può arrivare quando la riapri.</p></section>';
+}
+function notificheView() { return impostazioniNotificheView(); }
 function accountControls(u) {
   const controls = [];
   if (isAdminUser(S.me) && u.role === "student" && !u.isAdmin && u.status === "approved") {
@@ -3689,7 +3703,7 @@ function profiloView() {
     '<section class="card"><h2>Suoni e notifiche</h2>' +
     '<div class="actions-row" style="margin-top:0"><button type="button" class="secondary" data-action="toggle-sound">' +
     (Sound.enabled ? "Disattiva suoni e vibrazioni" : "Attiva suoni e vibrazioni") + "</button>" +
-    '<button type="button" data-action="nav" data-view="impostazioni-notifiche">Impostazioni notifiche</button>' +
+    '<button type="button" data-action="nav" data-view="impostazioni-notifiche">Notifiche</button>' +
     "</div></section>" +
     '<section class="card"><h2>Uscita</h2>' +
     '<p class="muted">Se esci, per rientrare servono nome, cognome e password.</p>' +

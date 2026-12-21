@@ -355,3 +355,8 @@ ad Altro, con interruttore attiva/disattiva e notifica di prova.
 Notifiche del dispositivo per azioni, approvazioni, comunicazioni,
 richieste e chat di gruppo quando l'app e' in secondo piano.
 Android 1.3 chiede il permesso notifiche e le mostra dal telefono.
+
+Aggiornamento v27: tolto il vecchio pulsante Notifiche da Altro.
+Resta un solo pulsante Notifiche, con interruttore migliorato,
+elenco notifiche nella stessa pagina e, nella vecchia app Android,
+pulsante diretto per scaricare la nuova app con le notifiche.
