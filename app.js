@@ -10,8 +10,8 @@ const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 24;
-const APP_VERSION_LABEL = "v24";
+const APP_VERSION = 25;
+const APP_VERSION_LABEL = "v25";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -2191,6 +2191,7 @@ let selectedGroupId = "";
 let selectedActionId = "";
 let actionEditReturnView = "profilo-persona";
 let selectedPersonId = "";
+let photoViewerUserId = "";
 let updateNoticeShownFor = 0;
 let actionTargetId = "";
 let seenNotificationIds = null;
@@ -2281,6 +2282,26 @@ function pendingCounts() {
     actions: isRepUser(me) ? S.actions.filter((a) => a.status === "pending").length : 0,
     requests: pendingRequestCount(me, S.requests || [])
   };
+}
+function photoButtonHtml(user, sizeClass) {
+  return '<button type="button" class="photo-open-btn" data-action="view-photo" data-id="' + user.id +
+    '" aria-label="Ingrandisci la foto di ' + esc(fullName(user)) + '">' +
+    avatarHtml(user, sizeClass, true) + "</button>";
+}
+function photoViewerHtml() {
+  if (!photoViewerUserId || !S.me || S.me.role === "teacher") return "";
+  const user = userById(photoViewerUserId);
+  if (!user || user.status !== "approved") return "";
+  const image = user.photo
+    ? '<img class="photo-viewer-img" src="' + esc(user.photo) + '" alt="Foto di ' + esc(fullName(user)) + '">'
+    : '<div class="photo-viewer-initials">' + avatarHtml(user, "photo-viewer-av", false) +
+      '<p>Questa persona non ha ancora una foto.</p></div>';
+  return '<div class="photo-viewer" role="dialog" aria-modal="true" aria-label="Foto di ' + esc(fullName(user)) + '">' +
+    '<button type="button" class="photo-viewer-backdrop" data-action="close-photo" aria-label="Chiudi foto"></button>' +
+    '<figure class="photo-viewer-card">' + image +
+    '<figcaption>' + esc(fullName(user)) + "</figcaption>" +
+    '<button type="button" class="photo-viewer-close" data-action="close-photo" aria-label="Chiudi">×</button>' +
+    "</figure></div>";
 }
 function screenHead(icon, title, desc) {
   return '<div class="screen-head"><span class="screen-icon" aria-hidden="true">' + ICONS[icon] + "</span>" +
@@ -2479,7 +2500,7 @@ function render(force) {
   document.body.dataset.view = ["accesso", "attesa", "eliminato", "caricamento"].includes(viewKey) ? "home" : viewKey;
   const changed = viewKey !== lastRenderedView;
   lastRenderedView = viewKey;
-  app.innerHTML = '<div class="' + (changed ? "page-enter" : "") + '">' + html + "</div>";
+  app.innerHTML = '<div class="' + (changed ? "page-enter" : "") + '">' + html + "</div>" + photoViewerHtml();
   if (viewKey === "accesso") bindAuthPhoto();
   bindProfilePhoto();
   restoreFormState(formState);
@@ -2534,7 +2555,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=24" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=25" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2624,7 +2645,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=24" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=25" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2764,7 +2785,7 @@ function personeView() {
     isUserOnline(u, S.presence, now)).length;
   let html = screenHead("persone", "Persone",
     onlineCount + (onlineCount === 1 ? " persona online ora." : " persone online ora.") +
-    " Tocca una persona per vedere il suo profilo e le sue azioni. Tocca + Azione per aggiungerne una.");
+    " Tocca la foto per ingrandirla, il nome per il profilo e le azioni, + Azione per aggiungerne una.");
   html += '<div class="search-box"><input id="people-search" type="search" placeholder="Cerca una persona" ' +
     'aria-label="Cerca una persona" value="' + esc(peopleFilter) + '"></div>';
   html += '<section class="card">';
@@ -2778,10 +2799,9 @@ function personeView() {
       const isMe = u.id === S.me.id;
       const sub = [online ? "Online ora" : "Non online", roleLabel(u),
         g ? g.name : ""].filter(Boolean).join(" · ");
-      return '<div class="row-item person-row">' +
+      return '<div class="row-item person-row">' + photoButtonHtml(u, "small-av") +
         '<button type="button" class="person-open" data-action="open-person" data-id="' + u.id +
         '" aria-label="Apri il profilo di ' + esc(fullName(u)) + '">' +
-        avatarHtml(u, "small-av", true) +
         '<span class="row-main"><span class="row-title"><span class="name-text">' +
         esc(fullName(u)) + "</span>" +
         (isMe ? '<span class="tag blue">Tu</span>' : "") + "</span>" +
@@ -2817,7 +2837,7 @@ function profiloPersonaView() {
     roleLabel(person) + (group ? " · " + group.name : "") +
     " · " + (online ? "Online ora" : "Non online"));
   html += '<section class="card person-profile-card">' +
-    '<div class="person-profile-head">' + avatarHtml(person, "profile-av", true) +
+    '<div class="person-profile-head">' + photoButtonHtml(person, "profile-av") +
     '<div class="row-main"><div class="row-title"><span class="name-text">' + esc(fullName(person)) + "</span></div>" +
     '<div class="row-sub wrap-sub">' + esc(roleLabel(person)) +
     (group ? " · " + esc(group.name) : " · Nessun gruppo") + "</div></div>" +
@@ -4259,7 +4279,7 @@ function bindEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id;
     const instantActions = ["nav", "add-action", "open-tutorial", "install-ios", "auth-tab", "toggle-sound",
-      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat", "edit-action", "open-person"];
+      "toggle-rule-edit", "cancel-rule-edit", "toggle-password", "update-app", "open-group-chat", "edit-action", "open-person", "view-photo", "close-photo"];
     const busyKey = action + "|" + (id || "") + "|" + (btn.dataset.decision || "") + "|" + (btn.dataset.status || "");
     if (!instantActions.includes(action)) {
       if (busyClickKeys.has(busyKey) || btn.disabled) return;
@@ -4301,6 +4321,13 @@ function bindEvents() {
         currentView = "chat-gruppo";
         render();
         window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "view-photo") {
+        if (S.me.role !== "teacher") { photoViewerUserId = id; render(true); }
+      }
+      else if (action === "close-photo") {
+        photoViewerUserId = "";
+        render(true);
       }
       else if (action === "open-person") {
         selectedPersonId = id;

@@ -343,3 +343,9 @@ eliminano account e dal profilo non si elimina il proprio account.
 Resta solo la pulizia interna senza interfaccia di una registrazione
 ancora in attesa/incompleta. Da pubblicare: `index.html`, `style.css`,
 `app.js`, `README.md` sul sito e `firestore.rules` in Firebase Console.
+
+Aggiornamento v25: in Persone tutti gli studenti possono toccare la
+foto profilo di una persona per ingrandirla a tutto schermo e
+chiuderla con la X o toccando fuori. Il professore non ha la sezione
+Persone e non puo' aprire le foto ingrandite. Toccando il nome si
+apre invece il profilo con le azioni.

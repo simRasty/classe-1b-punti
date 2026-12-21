@@ -723,3 +723,17 @@ body.tutorial-open{overflow:hidden}
 .person-action .action-admin-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
 .person-action .action-admin-actions button{min-height:44px;font-size:15px}
 @media (max-width:380px){.person-action .action-admin-actions{grid-template-columns:1fr 1fr}.person-profile-head{gap:9px}}
+
+/* Foto profilo ingrandita */
+.photo-open-btn{padding:0;border:0;background:transparent;cursor:pointer;flex:0 0 auto;border-radius:50%}
+.photo-open-btn:active{transform:scale(.96)}
+.photo-viewer{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:18px}
+.photo-viewer-backdrop{position:absolute;inset:0;border:0;background:rgba(8,10,18,.88);cursor:pointer}
+.photo-viewer-card{position:relative;margin:0;max-width:min(94vw,560px);max-height:92vh;text-align:center;color:#fff;animation:photoZoomIn .18s ease-out}
+.photo-viewer-img{display:block;max-width:94vw;max-height:80vh;width:auto;height:auto;margin:0 auto;border-radius:18px;object-fit:contain;background:#111}
+.photo-viewer-card figcaption{margin-top:12px;font-size:18px;font-weight:800;overflow-wrap:anywhere}
+.photo-viewer-close{position:absolute;top:-14px;right:-10px;width:44px;height:44px;border-radius:50%;border:0;background:#fff;color:#111;font-size:28px;line-height:1;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.35)}
+.photo-viewer-initials{background:#fff;color:#222;border-radius:18px;padding:28px 22px}
+.photo-viewer-av{width:150px;height:150px;font-size:48px;margin:0 auto}
+@keyframes photoZoomIn{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.photo-viewer-card{animation:none}}
