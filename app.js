@@ -11,8 +11,8 @@ const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const NOTIFICATIONS_KEY = "classe1b_notifications_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 27;
-const APP_VERSION_LABEL = "v27";
+const APP_VERSION = 28;
+const APP_VERSION_LABEL = "v28";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -499,11 +499,11 @@ function notificationSettingsCard() {
   const status = enabled ? "Attive" : permission === "denied" ? "Bloccate" :
     unsupported ? "Serve app aggiornata" : "Disattivate";
   const mainText = enabled ? "Notifiche attive" :
-    unsupported ? (isAndroid ? "Scarica la nuova app Android" : "Installa l'app nella schermata Home") :
+    unsupported ? (isAndroid ? "Installa la nuova app Android" : "Installa l'app nella schermata Home") :
     "Attiva le notifiche";
   const subText = enabled ? "Tocca l'interruttore per disattivarle." :
     unsupported ? (isAndroid
-      ? "Stai usando la vecchia app: non puo' mandare notifiche del telefono. Installa la nuova, poi torna qui."
+      ? "Scaricarla non basta: apri il file scaricato e tocca Installa/Aggiorna. Poi chiudi questa app e apri quella nuova."
       : "Da questa schermata il telefono non puo' mandarle. Installa l'app da Safari, poi torna qui.") :
     "Tocca l'interruttore e consenti quando il telefono lo chiede.";
   const toggle = unsupported && isAndroid
@@ -2252,6 +2252,7 @@ const ICONS = {
   installa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M12 7v7M8.8 11.2 12 14.4l3.2-3.2M10.8 18.2h2.4"/></svg>',
   attesa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>'
 };
+ICONS["impostazioni-notifiche"] = ICONS.notifiche;
 
 let store = null;
 let S = null;
@@ -2646,7 +2647,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=27" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=28" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2736,7 +2737,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=27" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=28" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +

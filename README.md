@@ -360,3 +360,7 @@ Aggiornamento v27: tolto il vecchio pulsante Notifiche da Altro.
 Resta un solo pulsante Notifiche, con interruttore migliorato,
 elenco notifiche nella stessa pagina e, nella vecchia app Android,
 pulsante diretto per scaricare la nuova app con le notifiche.
+
+Aggiornamento v28: nel pulsante Notifiche in Altro torna la
+campanellina come prima, senza scritta undefined. Testo piu' chiaro
+per installare davvero la nuova app Android scaricata.
