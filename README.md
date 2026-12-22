@@ -372,3 +372,5 @@ un sender privato manda le notifiche di azioni, approvazioni,
 comunicazioni, richieste e chat di gruppo.
 
 Aggiornamento v30: ripristino versione leggera prima delle notifiche push, su richiesta di Simone. Database, account, gruppi e regole classe invariati.
+
+Aggiornamento v31: un rappresentante non puo approvare, rifiutare, modificare o eliminare un'azione sul proprio comportamento; decide l'altro rappresentante. Regole Firebase aggiornate.

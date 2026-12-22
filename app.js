@@ -10,8 +10,8 @@ const DEMO_KEY = "classe1b_demo_v1";
 const SESSION_KEY = "classe1b_session_v1";
 const SOUND_KEY = "classe1b_sound_v1";
 const ONLINE_WINDOW_MS = 45000;
-const APP_VERSION = 30;
-const APP_VERSION_LABEL = "v30";
+const APP_VERSION = 31;
+const APP_VERSION_LABEL = "v31";
 const ANDROID_APK_URL = "classe-1b-punti.apk";
 
 function slugifyName(firstName, lastName) {
@@ -140,7 +140,9 @@ function actionInitialStatus(actor, target) {
   return canDirectAddAction(actor, target) ? "approved" : "pending";
 }
 function canModifyAction(actor, action) {
-  return !!(isRepUser(actor) && action &&
+  // Un rappresentante non modifica un'azione sul proprio comportamento:
+  // deve farlo l'altro rappresentante.
+  return !!(isRepUser(actor) && action && action.targetId !== actor.id &&
     (action.status === "approved" || action.status === "pending"));
 }
 function canSeeAppDownloads(user) {
@@ -303,12 +305,15 @@ function fmtTime(ts) {
   return new Date(ts).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 }
 function canDecideAction(actor, action) {
+  // Chi ha segnalato non decide, e un rappresentante non approva o
+  // rifiuta un'azione sul proprio comportamento: decide l'altro
+  // rappresentante.
   return !!(isRepUser(actor) && action && action.status === "pending" &&
-    action.reporterId !== actor.id);
+    action.reporterId !== actor.id && action.targetId !== actor.id);
 }
 function canDeleteAction(actor, action) {
   if (!actor || !action || actor.status !== "approved") return false;
-  if (isRepUser(actor)) return true;
+  if (isRepUser(actor)) return action.targetId !== actor.id;
   // Studente normale: solo le proprie segnalazioni ancora in attesa.
   return actor.role === "student" && action.status === "pending" &&
     action.reporterId === actor.id;
@@ -880,8 +885,8 @@ class LocalStore {
     if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
     const action = this.data.actions.find((a) => a.id === actionId);
     if (!action || action.status !== "pending") throw new Error("Questa azione non è più in attesa.");
-    if (action.reporterId === me.id) {
-      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te.");
+    if (action.reporterId === me.id || action.targetId === me.id) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te o sul tuo comportamento.");
     }
     if (!["approved", "rejected", "duplicate"].includes(decision)) {
       throw new Error("Decisione non valida.");
@@ -907,8 +912,8 @@ class LocalStore {
     if (actions.length < 2 || actions.some((a) => !a || a.status !== "pending")) {
       throw new Error("Queste azioni non sono più tutte in attesa.");
     }
-    if (actions.some((a) => a.reporterId === me.id)) {
-      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te.");
+    if (actions.some((a) => a.reporterId === me.id || a.targetId === me.id)) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te o sul tuo comportamento.");
     }
     if (new Set(actions.map(duplicateActionKey)).size !== 1) {
       throw new Error("Queste azioni non sono possibili doppioni della stessa giornata.");
@@ -1865,8 +1870,8 @@ class FirebaseStore {
     if (!isRepUser(me)) throw new Error("Solo i rappresentanti possono approvare le azioni.");
     const action = this.collections.actions.find((a) => a.id === actionId);
     if (!action || action.status !== "pending") throw new Error("Questa azione non è più in attesa.");
-    if (action.reporterId === me.id) {
-      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te.");
+    if (action.reporterId === me.id || action.targetId === me.id) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere una segnalazione fatta da te o sul tuo comportamento.");
     }
     if (!["approved", "rejected", "duplicate"].includes(decision)) {
       throw new Error("Decisione non valida.");
@@ -1896,8 +1901,8 @@ class FirebaseStore {
     if (actions.length < 2 || actions.some((a) => !a || a.status !== "pending")) {
       throw new Error("Queste azioni non sono più tutte in attesa.");
     }
-    if (actions.some((a) => a.reporterId === me.id)) {
-      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te.");
+    if (actions.some((a) => a.reporterId === me.id || a.targetId === me.id)) {
+      throw new Error("Deve approvarla un altro rappresentante: non puoi decidere un gruppo con una segnalazione fatta da te o sul tuo comportamento.");
     }
     if (new Set(actions.map(duplicateActionKey)).size !== 1) {
       throw new Error("Queste azioni non sono possibili doppioni della stessa giornata.");
@@ -2555,7 +2560,7 @@ function renderHeader() {
 function authView() {
   const isLogin = authTab === "login";
   return '<section class="card center-card auth-card">' +
-    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=30" alt=""></div>' +
+    '<div class="hero-1b hero-auth" aria-hidden="true"><img src="sfondo-1b.jpg?v=31" alt=""></div>' +
     "<h1>" + (isLogin ? "Bentornato in Classe 1B" : "Registrati in Classe 1B") + "</h1>" +
     '<p class="muted">' + (isLogin
       ? "Accedi con nome, cognome e password."
@@ -2645,7 +2650,7 @@ function homeView() {
   const myRank = studentRanking.findIndex((r) => r.user.id === S.me.id) + 1;
   const pending = pendingCounts();
   const toApprove = pending.registrations + pending.actions;
-  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=30" alt="">' +
+  let html = '<div class="hero-1b hero-home" aria-hidden="true"><img src="sfondo-1b.jpg?v=31" alt="">' +
     '<span class="hero-label">Classe 1B</span></div>';
   html += screenHead("home", "Ciao, " + esc(S.me.firstName), "I tuoi punti e le cose principali.");
   html += '<section class="card summary-card">' +
@@ -2720,6 +2725,9 @@ function announcementsSection() {
 }
 function actionAdminButtons(a) {
   if (!isRepUser(S.me)) return "";
+  if (a.targetId === S.me.id) {
+    return '<div class="muted small">Azione sul tuo comportamento: la decide l\'altro rappresentante.</div>';
+  }
   return '<div class="inline-actions action-admin-actions">' +
     (canModifyAction(S.me, a)
       ? '<button type="button" class="secondary small-btn" data-action="edit-action" data-id="' + a.id + '">Modifica</button>'

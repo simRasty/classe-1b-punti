@@ -381,6 +381,7 @@ service cloud.firestore {
           isRep()
           && resource.data.status == 'pending'
           && resource.data.reporterId != request.auth.uid
+          && resource.data.targetId != request.auth.uid
           && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt'])
           && request.resource.data.status in ['approved', 'rejected', 'duplicate']
           && request.resource.data.decidedBy == request.auth.uid
@@ -388,6 +389,7 @@ service cloud.firestore {
         || (
           isRep()
           && resource.data.status in ['pending', 'approved']
+          && resource.data.targetId != request.auth.uid
           && changedOnly(['ruleId', 'ruleTitle', 'points', 'note'])
           && request.resource.data.note is string
           && request.resource.data.note.size() < 300
@@ -402,7 +404,7 @@ service cloud.firestore {
       // segnalazioni ancora in attesa. La professoressa mai.
       // Pulizia collegata a eliminazione account: solo amministratore,
       // oppure pulizia interna della propria registrazione in attesa.
-      allow delete: if isRep()
+      allow delete: if (isRep() && resource.data.targetId != request.auth.uid)
         || (isApprovedStudent()
             && resource.data.status == 'pending'
             && resource.data.reporterId == request.auth.uid)
